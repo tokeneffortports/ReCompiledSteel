@@ -26,6 +26,7 @@ const std::vector<Action>& Actions();
 // KeyCode returns 0 for an unknown name.
 std::string KeyName(uint16_t vk);
 uint16_t KeyCode(const std::string& name);
+uint16_t ResolveModifierSide(uint16_t vk);
 
 // UI thread: a key went down or up.
 void OnKey(uint16_t vk, bool down);

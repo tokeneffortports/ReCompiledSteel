@@ -1496,7 +1496,8 @@ class KeyListener : public rex::ui::WindowInputListener {
     const uint16_t vk = uint16_t(e.virtual_key());
     if (!g_capture_cvar.empty()) {        // a key row is being rebound
       if (vk != uint16_t(rex::ui::VirtualKey::kEscape) && !e.prev_state()) {
-        rex::cvar::SetFlagByName(g_capture_cvar, realsteel::keyboard::KeyName(vk));
+        const uint16_t bound = realsteel::keyboard::ResolveModifierSide(vk);
+        rex::cvar::SetFlagByName(g_capture_cvar, realsteel::keyboard::KeyName(bound));
         realsteel::keyboard::ReloadMapping();
         SaveSettings();
       }
