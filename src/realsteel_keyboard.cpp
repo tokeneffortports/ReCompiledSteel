@@ -1,6 +1,15 @@
 // realsteel - keyboard controls. See the header.
 
 #include "realsteel_keyboard.h"
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "realsteel_touch.h"
 
 #include <atomic>
@@ -43,6 +52,15 @@ REXCVAR_DEFINE_STRING(realsteel_key_taunt_left, "3", "Real Steel", "Key: D-pad l
 REXCVAR_DEFINE_STRING(realsteel_key_taunt_right, "4", "Real Steel", "Key: D-pad right (taunt)");
 
 namespace realsteel::keyboard {
+  uint16_t ResolveModifierSide(uint16_t vk) {
+#ifdef _WIN32
+  auto down = [](int k) { return (GetAsyncKeyState(k) & 0x8000) != 0; };
+  if (vk == 0x10) return down(0xA0) ? 0xA0 : (down(0xA1) ? 0xA1 : vk);
+  if (vk == 0x11) return down(0xA2) ? 0xA2 : (down(0xA3) ? 0xA3 : vk);
+  if (vk == 0x12) return down(0xA4) ? 0xA4 : (down(0xA5) ? 0xA5 : vk);
+#endif
+  return vk;
+}
 namespace {
 
 // Pad bits (XInput) and what each action does.
@@ -94,8 +112,10 @@ struct Named {
 };
 const Named kNamed[] = {
     {"Space", 0x20}, {"Enter", 0x0D}, {"Backspace", 0x08}, {"Tab", 0x09}, {"Escape", 0x1B},
-    {"Shift", 0x10}, {"Ctrl", 0x11}, {"Alt", 0x12}, {"CapsLock", 0x14},
-    {"Up", 0x26}, {"Down", 0x28}, {"Left", 0x25}, {"Right", 0x27},
+    {"LShift", 0xA0}, {"RShift", 0xA1}, {"Shift", 0x10}, 
+    {"LCtrl", 0xA2}, {"RCtrl", 0xA3}, {"Ctrl", 0x11}, 
+    {"LAlt", 0xA4}, {"RAlt", 0xA5}, {"Alt", 0x12}, 
+    {"CapsLock", 0x14}, {"Up", 0x26}, {"Down", 0x28}, {"Left", 0x25}, {"Right", 0x27},
     {"Insert", 0x2D}, {"Delete", 0x2E}, {"Home", 0x24}, {"End", 0x23}, {"PageUp", 0x21}, {"PageDown", 0x22},
     {"Numpad0", 0x60}, {"Numpad1", 0x61}, {"Numpad2", 0x62}, {"Numpad3", 0x63}, {"Numpad4", 0x64},
     {"Numpad5", 0x65}, {"Numpad6", 0x66}, {"Numpad7", 0x67}, {"Numpad8", 0x68}, {"Numpad9", 0x69},
@@ -108,16 +128,35 @@ std::atomic<uint64_t> g_down[4];              // one bit per virtual-key code
 std::atomic<uint16_t> g_mapping[kActionCount];  // action -> virtual key (0 = none)
 std::mutex g_mutex;
 
-// Left / right variants of the modifiers count as the plain key.
+// Updated. L / R variant are able to be registered separately
 uint16_t Normalise(uint16_t vk) {
-  if (vk == 0xA0 || vk == 0xA1) return 0x10;
-  if (vk == 0xA2 || vk == 0xA3) return 0x11;
-  if (vk == 0xA4 || vk == 0xA5) return 0x12;
+  //if (vk == 0xA0 || vk == 0xA1) return 0x10;
+  //if (vk == 0xA2 || vk == 0xA3) return 0x11;
+  //if (vk == 0xA4 || vk == 0xA5) return 0x12;
   return vk;
 }
 
+// Side-specific modifiers match only themselves; generic Shift/Ctrl/Alt match either side.
 bool IsDown(uint16_t vk) {
-  return vk != 0 && ((g_down[vk >> 6].load(std::memory_order_relaxed) >> (vk & 63)) & 1) != 0;
+#ifdef _WIN32
+    if (vk >= 0xA0 && vk <= 0xA5) {
+        HWND fg = GetForegroundWindow();
+        DWORD pid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &pid);
+        if (pid == GetCurrentProcessId()) {
+            return (GetAsyncKeyState(vk) & 0x8000) != 0;
+        }
+        return false;
+    }
+#endif
+    auto bit = [](uint16_t k) {
+        return k != 0 && k < 256 &&
+            ((g_down[k >> 6].load(std::memory_order_relaxed) >> (k & 63)) & 1) != 0;
+        };
+    if (vk == 0x10) return bit(0x10) || bit(0xA0) || bit(0xA1);
+    if (vk == 0x11) return bit(0x11) || bit(0xA2) || bit(0xA3);
+    if (vk == 0x12) return bit(0x12) || bit(0xA4) || bit(0xA5);
+    return bit(vk);
 }
 
 }  // namespace
@@ -162,11 +201,16 @@ void OnKey(uint16_t vk, bool down) {
   }
   vk = Normalise(vk);
   if (vk == 0 || vk >= 256) return;
-  const uint64_t bit = 1ull << (vk & 63);
+  auto clear = [](uint16_t k) {
+    g_down[k >> 6].fetch_and(~(1ull << (k & 63)), std::memory_order_relaxed);
+  };
   if (down) {
-    g_down[vk >> 6].fetch_or(bit, std::memory_order_relaxed);
+    g_down[vk >> 6].fetch_or(1ull << (vk & 63), std::memory_order_relaxed);
   } else {
-    g_down[vk >> 6].fetch_and(~bit, std::memory_order_relaxed);
+    clear(vk);
+    if (vk == 0x10) { clear(0xA0); clear(0xA1); }
+    else if (vk == 0x11) { clear(0xA2); clear(0xA3); }
+    else if (vk == 0x12) { clear(0xA4); clear(0xA5); }
   }
 }
 
