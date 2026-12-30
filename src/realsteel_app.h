@@ -90,8 +90,8 @@ class RealsteelApp : public rex::ReXApp {
   }
 
   // The exact game and title update the port is built from (2026-10-27, an
-  // Android report: other files started code the build does not have and
-  // the game crashed on its way out). XXH64 of default.xex / default.xexp
+  // Android report: another title update started code the build does not
+  // have and the game crashed on its way out). XXH64 of default.xex / default.xexp
   // (SHA-256 D33B4336... / 8780F37E...), and of the game's code in memory
   // once the update is applied.
   static constexpr uint64_t kGameXexHash = 0x677efa6d90126f5aull;
@@ -210,17 +210,16 @@ class RealsteelApp : public rex::ReXApp {
   // With the built-in GPU service nothing draws into the SDK window, so the
   // native renderer presents there (one window, normal focus/fullscreen).
   void OnPreLaunchModule() override {
-    // The title update really applied: the game's code in memory is the one
-    // the build was made from (the files can be right and the patch still
-    // fail).
+    // The game's code in memory, with its title update applied, is the one the
+    // build was made from.
     {
       const uint8_t* membase = rex::system::kernel_state()->memory()->virtual_membase();
       const uint64_t code = XXH64(membase + PPCImageConfig.code_base, PPCImageConfig.code_size, 0);
       REXLOG_INFO("Game code check: {:016x} ({} bytes at {:08x})", code, PPCImageConfig.code_size,
                   PPCImageConfig.code_base);
       if (code != kPatchedCodeHash) {
-        StopWithMessage("The Real Steel title update could not be applied to the game, so it cannot "
-                        "start. Copy the game and its title update again from your Xbox 360.");
+        StopWithMessage("Your Real Steel game files are not the version ReCompiled Steel is built "
+                        "for (title update 0.0.3.5), or they are damaged.");
       }
     }
     if (realsteel::gpu::Enabled() && window() != nullptr) {
@@ -273,16 +272,16 @@ class RealsteelApp : public rex::ReXApp {
       StopWithMessage("The Real Steel title update is missing. ReCompiled Steel needs it: the game "
                       "is built for the updated version.");
     }
-    // The right version, undamaged: anything else would run game code the
-    // build does not have.
-    if (FileHash(paths.game_data_root / "default.xex") != kGameXexHash) {
-      StopWithMessage("Your Real Steel game file (default.xex) is not the version ReCompiled Steel "
-                      "is built for, or it is damaged. Copy the game again from your Xbox 360.");
-    }
+    // The right title update, undamaged: another version runs game code the
+    // build does not have. A different default.xex is only noted: the same
+    // game can be stored differently, and OnPreLaunchModule checks the code
+    // that is really loaded.
     if (FileHash(paths.game_data_root / "default.xexp") != kUpdateXexpHash) {
-      StopWithMessage("Your Real Steel title update (default.xexp) is not the version ReCompiled "
-                      "Steel is built for, or it is damaged. Copy the title update again from your "
-                      "Xbox 360.");
+      StopWithMessage("Your Real Steel title update is not the version ReCompiled Steel is built "
+                      "for (0.0.3.5), or it is damaged. An older or newer title update does not work.");
+    }
+    if (FileHash(paths.game_data_root / "default.xex") != kGameXexHash) {
+      REXLOG_WARN("default.xex is not the expected file; the game's code is checked once it is loaded");
     }
     BackupSaves(paths.user_data_root);
     realsteel::mods::Install(paths);

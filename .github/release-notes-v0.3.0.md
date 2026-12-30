@@ -28,17 +28,16 @@
   Vulkan version the device's driver reports, with a warning when it is
   older than the 1.3 the game is built for.
 - **Left and right Shift, Ctrl and Alt** can be bound to different actions
-  on Windows (contributed by Ariphion). Bindings to plain Shift, Ctrl and
-  Alt work as before.
-- **A clear message when the game files don't match.** The game checks
-  that your game and title update are the versions it is built for, and
-  that the update applied, and says what to do if not, instead of crashing.
+  on Windows (contributed by Ariphion): binding one now records the side you
+  press. Existing bindings to plain Shift, Ctrl and Alt work as before.
+- **A clear message when the game files don't match.** The game needs title
+  update version 0.0.3.5. With another version, or damaged files, it now says
+  so instead of crashing.
 
 ## Fixed
 
-- Android: no sound on phones that report a surround (6-channel) output;
-  the game now always plays stereo on Android.
-
+- Android: no sound on some phones. The game asked for surround (6-channel)
+  output, which they play as silence; it now plays stereo on Android.
 - The thin line under the buttons of the game's dialogs.
 - The pre-fight title of add-on stages 4 to 9 (it showed stage 3's).
 - Off the known-issues list: the leaderboards' **MY SCORE** page works, and
@@ -60,9 +59,9 @@ folder of each download.
 ## Checksums (SHA-256)
 
 ```
-79a65011be17545e55fa42dcb287d804fcd950c3df05616f723df42753b2da19  ReCompiledSteel-windows-x64-0.3.0.zip
-450af3b37b9445e2737f8b2874adb87ca891b984db5a54eb4eaa07c192c12cb1  ReCompiledSteel-linux-x64-0.3.0.tar.gz
-1a9872907c74a153499089820d50600f5943fa0f13c59aad601a640d16af6a85  ReCompiledSteel-android-arm64-0.3.0.apk
+dc562157814b0266ec31372d2d7fb886251c8737568f074b4186558a073d0eaf  ReCompiledSteel-windows-x64-0.3.0.zip
+0be4b14cbbba1a8d799eca9b3cbf4679b32d10a6717d1ec805df652c8dabacca  ReCompiledSteel-linux-x64-0.3.0.tar.gz
+664623faaa57352729f0f717921e238c215e4de7853e1ffc32caa2a9e8051cc1  ReCompiledSteel-android-arm64-0.3.0.apk
 d835039ac94b611e048e95d40e0db7755a5bf26d442db83f468559c4a9ac7f66  ReCompiledSteel-mods-0.3.0.zip
 ```
 

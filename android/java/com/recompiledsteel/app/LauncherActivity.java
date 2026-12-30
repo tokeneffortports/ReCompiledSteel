@@ -340,7 +340,9 @@ public class LauncherActivity extends Activity {
         if (vk == 0) {
             line(text, BAD, "Vulkan", "not reported by this device - the game needs Vulkan 1.3" + customNote);
         } else if (vk >= VULKAN_1_3) {
-            line(text, GOOD, "Vulkan", vkName + " (supported)" + customNote);
+            // (the version only: some 1.3 drivers still lack features the
+            // renderer needs, and the game names those when it starts)
+            line(text, GOOD, "Vulkan", vkName + customNote);
         } else {
             line(text, WARN, "Vulkan", vkName + customNote + " - ReCompiled Steel needs Vulkan 1.3, or "
                  + "1.1 / 1.2 with the features it uses. It may not start, or may not run well.");

@@ -908,9 +908,10 @@ void add_full_robot_records(Archive& chetc, const Robot& robot) {
       if (!replaced) taken.emplace(le16(&child->data[b + 398]), child->name);
     }
     for (uint32_t k : g_full_robot_sort_keys) taken.emplace(k, "another full robot");
-    uint32_t key = robot.sort > 0 ? uint32_t(robot.sort) : 0x1000;
+    const bool asked = robot.sort > 0 && robot.sort <= 0xFFFF;   // (a u16 in the record)
+    uint32_t key = asked ? uint32_t(robot.sort) : 0x1000;
     while (taken.count(key) != 0) ++key;
-    if (robot.sort > 0 && key != uint32_t(robot.sort)) {
+    if (asked && key != uint32_t(robot.sort)) {
       REXLOG_INFO("[mods] {}: sort key {} is taken (record {}), using {}", robot.full_name, robot.sort,
                   taken[uint32_t(robot.sort)], key);
     }
