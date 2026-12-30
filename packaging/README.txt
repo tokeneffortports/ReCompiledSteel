@@ -53,6 +53,11 @@ MODS
 Drop a robot folder into mods/ and start the game: see MODDING.md. Delete
 the folder to remove it again.
 
+New arenas for local multiplayer work the same way: see ARENAS.md. THE OLD
+ZOO comes with the game; press RB on the versus screen to change arena.
+Y on the robot select turns Equalise on: every robot gets about the same
+battle rating.
+
 FIGHTERS FROM PACIFIC RIM
 -------------------------
 If you also own Yuke's Pacific Rim (Xbox 360), the setup's Import fighters

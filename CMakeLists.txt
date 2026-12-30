@@ -213,6 +213,12 @@ endif()
 # ---------------------------------------------------------------------------
 # The game
 # ---------------------------------------------------------------------------
+# Private development helpers (not in the public tree).
+if(EXISTS "${CMAKE_SOURCE_DIR}/src/realsteel_devstate.cpp")
+    set(RS_DEV_SOURCES src/realsteel_devstate.cpp)
+    set_source_files_properties(src/realsteel_versus.cpp PROPERTIES COMPILE_DEFINITIONS RS_DEV_STATE)
+endif()
+
 set(REALSTEEL_SOURCES
     src/main.cpp
     src/realsteel_gamma_dump.cpp
@@ -221,12 +227,16 @@ set(REALSTEEL_SOURCES
     src/realsteel_mods.cpp
     src/realsteel_mods_pack.cpp
     src/realsteel_mods_build.cpp
+    src/realsteel_mods_arena.cpp
     src/realsteel_netplay.cpp
     src/realsteel_online.cpp
     src/realsteel_overlay.cpp
     src/realsteel_perf.cpp
     src/realsteel_touch.cpp
     src/realsteel_ui_text.cpp
+    src/realsteel_versus.cpp
+    src/realsteel_arenas.cpp
+    ${RS_DEV_SOURCES}
     src/realsteel_native_settings.cpp
     src/realsteel_aspect.cpp
     src/realsteel_hooks.cpp

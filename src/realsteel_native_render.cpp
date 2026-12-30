@@ -1,5 +1,6 @@
 #include "realsteel_gpu.h"
 #include "realsteel_native_render.h"
+#include "realsteel_versus.h"
 #include "realsteel_keyboard.h"
 #include "realsteel_overlay.h"
 
@@ -1923,7 +1924,14 @@ const std::vector<ScriptedInput>& InputScript() {
 // XInputGetState(user r3, state r4) - the game's only pad read. Feeds pad 0
 // to the settings overlay and hides it from the game while the page is open
 // (X_INPUT_STATE: packet u32, buttons u16, triggers 2x u8, sticks 4x s16, BE).
+static void ReadPad(PPCContext& ctx, uint8_t* base);
 extern "C" REX_FUNC(sub_82237E20) {
+  const uint32_t user = ctx.r3.u32, state = ctx.r4.u32;
+  ReadPad(ctx, base);
+  if (user < 2 && state != 0 && ctx.r3.u32 == 0)
+    realsteel::versus::Pad(ctx, base, user, uint16_t((base[state + 4] << 8) | base[state + 5]));
+}
+static void ReadPad(PPCContext& ctx, uint8_t* base) {
   const uint32_t user = ctx.r3.u32;
   const uint32_t state = ctx.r4.u32;
   __imp__sub_82237E20(ctx, base);

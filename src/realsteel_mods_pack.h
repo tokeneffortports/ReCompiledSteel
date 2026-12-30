@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +27,11 @@ void Install(rex::PathConfig& paths);
 
 // Robots that were not loaded and why, for the player (empty: all fine).
 std::vector<std::string> Notices();
+// Adds one.
+void AddNotice(const std::string& text);
+
+// Folder of the newest official add-on package (empty: none installed).
+std::filesystem::path AddonFolder(const std::filesystem::path& user_data_root);
 
 // Robot indices of the installed full robots (kind = full), for the robot
 // database hook to enable (realsteel_robots.cpp).
@@ -43,7 +49,7 @@ bool FullRobotParts(int robot_index, uint32_t ids[11]);
 std::vector<std::pair<int, std::string>> FullRobots();
 
 // A full robot's folder (its robot.txt is there); empty if not a full robot.
-std::string FullRobotFolder(int robot_index);
+std::filesystem::path FullRobotFolder(int robot_index);
 
 // The full robots' motions (one bank, one event bank; empty if none), for
 // the robots hook to install as motion slot 2.

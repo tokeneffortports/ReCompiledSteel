@@ -8,8 +8,8 @@
              [--out release] [--version 1.0]
 
 Each package: the game, its runtime libraries, the setup program, the player
-readme, the modding and lobby guides, the lobby server script and an empty
-mods/ folder. tools/build_linux.sh calls this for the Linux side.
+readme, the modding and lobby guides, the lobby server script and a mods/
+folder with the example arena (arenas/old_zoo). tools/build_linux.sh calls this for the Linux side.
 """
 import argparse
 import os
@@ -24,14 +24,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 
 # (source in the repository, name in the release folder)
-DOCS = [('docs/modding.md', 'MODDING.md'), ('docs/lobby-server.md', 'LOBBY_SERVER.md'), ('LICENSE', 'LICENSE')]
+DOCS = [('docs/modding.md', 'MODDING.md'), ('docs/arenas.md', 'ARENAS.md'), ('docs/lobby-server.md', 'LOBBY_SERVER.md'), ('LICENSE', 'LICENSE')]
 
 
 def common(dest):
     os.makedirs(dest, exist_ok=True)
     shutil.copy(os.path.join(ROOT, 'packaging', 'README.txt'), os.path.join(dest, 'README.txt'))
     for src, name in DOCS:
-        shutil.copy(os.path.join(ROOT, src), os.path.join(dest, name))
+        with open(os.path.join(ROOT, src), encoding='utf-8', newline='') as f:
+            text = f.read()
+        for other, there in DOCS:  # links between the guides
+            text = text.replace('](%s)' % os.path.basename(other), '](%s)' % there)
+        with open(os.path.join(dest, name), 'w', encoding='utf-8', newline='') as f:
+            f.write(text)
     licenses = os.path.join(dest, 'licenses')  # the third-party notices the binaries need
     if os.path.isdir(licenses):
         shutil.rmtree(licenses)
@@ -44,7 +49,13 @@ def common(dest):
     shutil.copy(os.path.join(ROOT, 'tools', 'lobby', 'realsteel_lobby.py'), os.path.join(dest, 'tools', 'lobby'))
     os.makedirs(os.path.join(dest, 'mods'), exist_ok=True)
     with open(os.path.join(dest, 'mods', 'README.txt'), 'w', newline='\n') as f:
-        f.write('Robot mod folders go here - see MODDING.md in the game folder.\n')
+        f.write('Mod folders go here: robots (see MODDING.md in the game folder) and arenas\n(see ARENAS.md). To remove a mod, delete its folder.\n')
+    # the example arena, as a player would install it (not the Blender file)
+    zoo = os.path.join(ROOT, 'arenas', 'old_zoo')
+    os.makedirs(os.path.join(dest, 'mods', 'old_zoo'), exist_ok=True)
+    for name in sorted(os.listdir(zoo)):
+        if name in ('arena.txt', 'arena.obj', 'arena.mtl', 'README.md') or name.endswith('.png'):
+            shutil.copy(os.path.join(zoo, name), os.path.join(dest, 'mods', 'old_zoo', name))
 
 
 def vcredist_dir(given):

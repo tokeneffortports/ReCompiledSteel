@@ -250,6 +250,11 @@ const std::vector<Setting>& Settings() {
        "For devices that cannot draw 60 frames a second: the game keeps its "
        "normal speed and shows fewer frames, instead of running in slow motion. "
        "Some screens may flicker or miss an image."},
+      // -------------------------------------------------------- Multiplayer
+      {"Multiplayer", "Equalise robots", "realsteel_equalise", Kind::kToggle, "false",
+       "Local multiplayer: every robot gets about the same battle rating, and "
+       "keeps its own balance of health, power, attack, defense and speed. Also "
+       "on the robot select (Y)."},
       // -------------------------------------------------------------- Audio
       {"Audio", "Mute in background", "realsteel_mute_background", Kind::kToggle, "true",
        "Silence the game while another window has the focus."},

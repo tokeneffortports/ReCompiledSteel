@@ -1,0 +1,68 @@
+# The Old Zoo - an example arena
+name = THE OLD ZOO
+ring = none
+crowd_light = 1.0 .84 .80
+crowd_brightness = 2.0
+texture_size = 1024
+scale = 10.6
+
+[object fight_floor]
+floor = yes
+
+[object crowd]
+people = yes
+
+[object seat]
+seat = yes
+
+[material floor]
+normal = floor_n.png
+brightness = .62
+shine = .15
+reflect = 0
+
+[material rock_face]
+brightness = 2.54
+
+[material rock_top]
+brightness = 2.54
+
+[material earth]
+brightness = 2.54
+
+[material grass]
+brightness = 2.54
+
+[material boards]
+brightness = 2.54
+
+[material bark]
+brightness = 2.54
+
+[material dead_wood]
+brightness = 2.54
+
+[material shingles]
+brightness = 2.54
+
+[material undergrowth]
+brightness = 2.54
+
+[material tree_green]
+brightness = 2.54
+blend = cutout
+
+[material tree_oak]
+brightness = 2.54
+blend = cutout
+
+[material tree_autumn]
+brightness = 2.54
+blend = cutout
+
+[material willow]
+brightness = 2.54
+blend = cutout
+
+[material sky]
+brightness = 2.54

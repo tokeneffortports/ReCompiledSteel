@@ -152,6 +152,14 @@ the same add-ons and mods; the panel next to the menu says what is missing.
 
 <img src="docs/images/multiplayer.jpg" alt="The MULTIPLAYER menu with its connection panel" width="70%">
 
+### Fair fights between any two robots
+
+In local multiplayer, **Y** on the robot select (or **Equalise robots** in the
+Multiplayer settings) brings every robot to a battle rating of about 2500, all
+within 500 of each other. Each one keeps its own balance of health, power,
+attack, defence and speed, so a fast robot is still the fast one. It is off
+until you turn it on, and saved robots are never changed.
+
 ### Robot mods
 
 Drop a robot folder into `mods/` and its parts are in the garage. A mod can
@@ -169,6 +177,22 @@ spiked speedster with seven glowing gems caged in its waist. Both light up in
 the glow colour you pick.
 
 <img src="docs/images/new-robots.jpg" alt="ANGLER against QUILLBACK in local multiplayer" width="70%">
+
+### New arenas
+
+<p align="center">
+<img src="docs/images/old-zoo.jpg" alt="Atom against Noisy Boy in THE OLD ZOO" width="70%">
+</p>
+
+**THE OLD ZOO** is a new place to fight in local multiplayer: an abandoned bear
+pit on an autumn afternoon, with the crowd up on the rocks. Press **RB** on the
+versus screen to change arena.
+
+It is also the example for making your own. An arena is a folder with a model,
+its pictures and a short text file; put it in `mods/` and the game does the
+rest, up to nine at a time. The Blender scene is in
+[arenas/old_zoo](arenas/old_zoo), and the guide is
+[docs/arenas.md](docs/arenas.md). The career and online play are untouched.
 
 ### Fighters from Pacific Rim
 

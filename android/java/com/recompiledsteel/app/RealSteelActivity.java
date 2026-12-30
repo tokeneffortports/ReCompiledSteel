@@ -62,6 +62,12 @@ public class RealSteelActivity extends SDLActivity {
         } catch (Exception e) {
             Log.e(TAG, "could not pass the GPU driver choice: " + e);
         }
+        File bundled = BundledMods.prepare(this);
+        try {
+            if (bundled != null) Os.setenv("REALSTEEL_BUNDLED", bundled.getAbsolutePath(), true);
+        } catch (Exception e) {
+            Log.w(TAG, "could not pass the bundled mods: " + e);
+        }
         super.onCreate(savedInstanceState);
     }
 

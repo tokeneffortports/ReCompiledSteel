@@ -7,6 +7,7 @@
 // screen that kept the pointer still shows the latest text.
 
 #include "realsteel_ui_text.h"
+#include "realsteel_versus.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -104,6 +105,7 @@ bool Lookup(PPCContext& ctx, uint8_t* base, void (*original)(PPCContext&, uint8_
   }
   const uint32_t id = ctx.r4.u32;
   g_base = base;
+  realsteel::versus::TextLookup(id, uint32_t(ctx.lr));
   // Development: "uitext.trigger" (with --realsteel_dev_triggers) holds
   // id=text lines, applied while the game runs.
   static uint32_t calls = 0;
@@ -128,6 +130,7 @@ bool Lookup(PPCContext& ctx, uint8_t* base, void (*original)(PPCContext&, uint8_
     Pin(20050, 13);
     Pin(20097, 1);
     Pin(25122, 1);
+    Pin(25105, 1);  // the robot select's "ARENA CHANGE" (realsteel_versus.cpp)
     const std::string spec = REXCVAR_GET(realsteel_ui_text_test);
     size_t at = 0;
     while (at < spec.size()) {

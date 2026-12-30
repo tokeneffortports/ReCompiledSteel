@@ -1,5 +1,7 @@
 # Robot mods
 
+(For new places to fight in, see [arenas.md](arenas.md).)
+
 The game loads extra robots from a folder called **`mods`** next to the game
 executable, one sub-folder per robot. It installs them by itself each time it
 starts. You don't run any tools, edit any files or rebuild anything.

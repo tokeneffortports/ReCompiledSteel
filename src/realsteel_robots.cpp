@@ -16,12 +16,15 @@
 #include "generated/default_final/realsteel_init.h"
 #include "realsteel_mods_pack.h"
 #include "realsteel_robots.h"
+#include "realsteel_versus.h"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
@@ -371,14 +374,11 @@ const LabFeel* FeelByStat(int stat) {
 }
 
 // [feel] of a robot.txt: key = value lines.
-void ReadFeel(const std::string& folder, LabRobot& r) {
+void ReadFeel(const std::filesystem::path& folder, LabRobot& r) {
   if (folder.empty()) return;
-  FILE* f = std::fopen((folder + "/robot.txt").c_str(), "r");
-  if (f == nullptr) return;
-  char buf[256];
+  std::ifstream f(folder / "robot.txt");
   bool in_feel = false;
-  while (std::fgets(buf, sizeof(buf), f)) {
-    std::string line(buf);
+  for (std::string line; std::getline(f, line);) {
     line = line.substr(0, line.find('#'));
     while (!line.empty() && std::isspace(uint8_t(line.back()))) line.pop_back();
     while (!line.empty() && std::isspace(uint8_t(line.front()))) line.erase(line.begin());
@@ -398,10 +398,9 @@ void ReadFeel(const std::string& folder, LabRobot& r) {
     if (const LabFeel* feel = FeelByKey(key)) {
       r.feel[feel->stat] = std::atoi(line.c_str() + eq + 1);
     } else {
-      REXLOG_WARN("[robots] {}/robot.txt: [feel] {} is not a figure the lab knows (ignored)", folder, key);
+      REXLOG_WARN("[robots] robot {}: [feel] {} in its robot.txt is not a figure the lab knows (ignored)", r.name, key);
     }
   }
-  std::fclose(f);
 }
 
 void LoadLabRobots() {
@@ -485,7 +484,8 @@ void LabTotals(PPCContext& ctx, uint8_t* base) {
         feel = r.feel;
       }
   }
-  if (index < 0) {
+  const bool equalise = realsteel::versus::Equalising();
+  if (index < 0 && !equalise) {
     __imp__sub_820C8998(ctx, base);
     return;
   }
@@ -498,20 +498,21 @@ void LabTotals(PPCContext& ctx, uint8_t* base) {
   __imp__sub_820C8998(ctx, base);
   std::map<int, double> game;
   for (const LabFeel& f : LabFeels()) game[f.stat] = Word(base, totals, f);
-  if (!feel.empty()) {
+  // works the robot out again so that it ends up with |values| (by stat)
+  auto apply = [&](const std::map<int, double>& values) {
     // integer words: what the brackets add, taken off the set value
     std::map<int, int32_t> want;
-    for (const auto& [stat, value] : feel) {
+    for (const auto& [stat, value] : values) {
       const LabFeel* f = FeelByStat(stat);
       if (f == nullptr || f->is_float) continue;
-      want[f->word] = value - (int32_t(game[stat]) - pre[f->word]);
+      want[f->word] = int32_t(value) - (int32_t(game[stat]) - pre[f->word]);
     }
     std::memcpy(base + out, before.data(), kSize);
     for (const auto& [word, value] : want) REX_STORE_U32(totals + 4 * word, uint32_t(value));
     ctx = saved;
     __imp__sub_820C8998(ctx, base);
     // float words: scale the total and every part's value
-    for (const auto& [stat, value] : feel) {
+    for (const auto& [stat, value] : values) {
       const LabFeel* f = FeelByStat(stat);
       if (f == nullptr || !f->is_float) continue;
       const float now = LoadF(base, totals + 4 * f->word);
@@ -522,6 +523,25 @@ void LabTotals(PPCContext& ctx, uint8_t* base) {
         StoreF(base, a, LoadF(base, a) * scale);
       }
     }
+  };
+  std::map<int, double> values(feel.begin(), feel.end());
+  if (!values.empty()) apply(values);
+  if (equalise) {
+    auto rating = [&] {
+      PPCContext c = saved;
+      c.r3.u64 = out;
+      __imp__sub_820C8F10(c, base);
+      return double(c.r3.s32);
+    };
+    std::map<int, double> v;
+    for (const LabFeel& f : LabFeels()) v[f.stat] = Word(base, totals, f);
+    const double old = rating();
+    const realsteel::versus::Figures e = realsteel::versus::EqualFigures(
+        {v[0], v[1], v[2], v[3], int(v[9]), int(v[8]), int(v[7]), int(v[4]), int(v[5]), int(v[6])}, old, base);
+    apply({{0, e.hp}, {1, e.power}, {2, e.attack}, {3, e.defense}, {9, e.mobility}, {8, e.movement}, {7, e.punch},
+           {4, e.resilience}, {5, e.damage_recovery}, {6, e.power_recovery}});
+    if (REXCVAR_GET(realsteel_dump_robots))
+      REXLOG_INFO("[versus] body {}: rating {:.0f} -> {:.0f}", t_lab_body, old, rating());
   }
   std::lock_guard<std::mutex> lock(g_lab_mutex);
   auto it = g_lab.find(index);
@@ -622,6 +642,7 @@ extern "C" REX_FUNC(sub_820C8998) {
 // A robot-wide figure: r3 = robot index, r4 = stat id -> f1.
 extern "C" REX_FUNC(sub_820913D8) {
   const uint32_t robot = ctx.r3.u32, stat = ctx.r4.u32;
+  realsteel::versus::FigureShown();
   __imp__sub_820913D8(ctx, base);
   realsteel::robots::LabTotal(int(robot), int(stat), ctx.f1.f64);
   if (REXCVAR_GET(realsteel_dump_robots)) {

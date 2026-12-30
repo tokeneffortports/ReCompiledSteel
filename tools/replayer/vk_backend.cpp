@@ -3963,6 +3963,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
                     (id == frame.front_buffer_phys || frame_sized_textures_.count(id)) ? "F" : "");
       }
       const float* c = reinterpret_cast<const float*>(cbuf_ptr_ + vs_at);
+      // Render state: depth control, colour control (alpha test), cull/face
+      // mode, blend control (0 = opaque).
+      std::printf(" z=%02X cc=%08X cull=%X blend=%08X", d.rs[2] & 0x7Fu, d.rs[4], d.rs[7] & 7u,
+                  (d.rs[10] & 0x80000000u) ? d.rs[9] : 0u);
       std::printf(" c0=%.4g %.4g %.4g %.4g c1=%.4g %.4g %.4g %.4g c3=%.4g %.4g %.4g %.4g\n",
                   c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[12], c[13], c[14], c[15]);
     }
@@ -4025,6 +4029,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
         if (captured >= 0.0f && captured <= 1.0f) ref = captured;
       }
       alpha_threshold = key.alpha_test ? ref : 0.0f;
+      // The block above was filled before the state was known: without this the
+      // threshold stayed 0 and clear pixels still wrote depth, hiding whatever
+      // was drawn behind them later (2026-12-30, the zoo's tree cards).
+      std::memcpy(shared + 364 / 4, &alpha_threshold, 4);
     }
     VkPipeline pipeline = GetPipeline(key, vs, ps);
     if (pipeline == VK_NULL_HANDLE) {

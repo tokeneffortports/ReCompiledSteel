@@ -8,7 +8,10 @@
 
 #include "realsteel_mods_pack.h"
 
+#include "realsteel_archive.h"
+#include "realsteel_mods_arena.h"
 #include "realsteel_mods_build.h"
+#include "realsteel_model.h"
 #include "realsteel_netplay.h"
 #include "realsteel_ui_text.h"
 
@@ -46,8 +49,9 @@ REXCVAR_DEFINE_STRING(realsteel_mods_dir, "", "Real Steel",
 namespace realsteel::mods {
 namespace {
 
-namespace fs = std::filesystem;
-using Bytes = std::vector<uint8_t>;
+using model::Utf8;
+
+using namespace archive;
 
 constexpr const char* kTitle = "584111E0";
 constexpr const char* kPackageName = "4D4F44000000000000000000000000000000005253";  // 42 chars
@@ -61,10 +65,6 @@ constexpr int kIndexSpace = 960;                 // robot indexes 0..959: part i
 const char* const kSlots[] = {"BODY", "LEG", "HEAD", "L_ARM", "R_ARM", "L_GLOVE", "R_GLOVE",
                               "GENERATOR", "OIL", "MOTHERBOARD"};
 
-struct Failure : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
-
 // What the player is told about robots that were not loaded (shown on screen
 // after start-up by the overlay, and logged).
 std::mutex g_notice_mutex;
@@ -74,368 +74,6 @@ void Notice(const std::string& text) {
   REXLOG_WARN("[mods] {}", text);
   std::lock_guard<std::mutex> lock(g_notice_mutex);
   g_notices.push_back(text);
-}
-
-// --- little helpers --------------------------------------------------------
-
-uint32_t le32(const uint8_t* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (uint32_t(p[3]) << 24); }
-uint16_t le16(const uint8_t* p) { return uint16_t(p[0] | (p[1] << 8)); }
-void put_le32(uint8_t* p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
-void put_le16(uint8_t* p, uint32_t v) { p[0] = v; p[1] = v >> 8; }
-uint32_t be32(const uint8_t* p) { return (uint32_t(p[0]) << 24) | (p[1] << 16) | (p[2] << 8) | p[3]; }
-void put_be32(uint8_t* p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
-void app_le32(Bytes& b, uint32_t v) { uint8_t t[4]; put_le32(t, v); b.insert(b.end(), t, t + 4); }
-void app_le16(Bytes& b, uint32_t v) { uint8_t t[2]; put_le16(t, v); b.insert(b.end(), t, t + 2); }
-void app_be32(Bytes& b, uint32_t v) { b.insert(b.end(), {uint8_t(v >> 24), uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)}); }
-void app_be16(Bytes& b, uint32_t v) { b.insert(b.end(), {uint8_t(v >> 8), uint8_t(v)}); }
-void app(Bytes& b, const Bytes& o) { b.insert(b.end(), o.begin(), o.end()); }
-void app(Bytes& b, const std::string& s) { b.insert(b.end(), s.begin(), s.end()); }
-void pad_to(Bytes& b, size_t align) { while (b.size() % align) b.push_back(0); }
-
-Bytes read_file(const fs::path& path) {
-  std::ifstream f(path, std::ios::binary);
-  if (!f) throw Failure("cannot read " + path.string());
-  return Bytes(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-}
-
-void write_file(const fs::path& path, const Bytes& data) {
-  fs::create_directories(path.parent_path());
-  std::ofstream f(path, std::ios::binary);
-  if (!f) throw Failure("cannot write " + path.string());
-  f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
-}
-
-std::string hex4(uint32_t v) {
-  char b[8];
-  std::snprintf(b, sizeof(b), "%04X", v);
-  return b;
-}
-
-std::string hex3(uint32_t v) {
-  char b[8];
-  std::snprintf(b, sizeof(b), "%03X", v);
-  return b;
-}
-
-// --- BPE blocks ------------------------------------------------------------
-
-bool is_bpe(const Bytes& d) { return d.size() >= 16 && std::memcmp(d.data(), "BPE ", 4) == 0; }
-
-// Philip Gage's byte-pair encoding as the game stores it (tools/pac/yukes_bpe.py).
-Bytes bpe_decode(const Bytes& d) {
-  const uint32_t csize = le32(&d[8]), usize = le32(&d[12]);
-  const uint8_t* src = d.data() + 16;
-  const size_t n = std::min<size_t>(csize, d.size() - 16);
-  Bytes out;
-  out.reserve(usize);
-  size_t p = 0;
-  while (p < n && out.size() < usize) {
-    uint8_t left[256], right[256] = {0};
-    for (int i = 0; i < 256; ++i) left[i] = uint8_t(i);
-    int count = src[p++];
-    int c = 0;
-    while (true) {
-      if (count > 127) {
-        c += count - 127;
-        count = 0;
-      }
-      if (c == 256) break;
-      for (int k = 0; k <= count; ++k) {
-        if (p >= n) throw Failure("bad BPE block");
-        left[c] = src[p++];
-        if (c != left[c]) right[c] = src[p++];
-        ++c;
-      }
-      if (c == 256) break;
-      count = src[p++];
-    }
-    const size_t size = src[p] | (src[p + 1] << 8);
-    p += 2;
-    const size_t end = p + size;
-    std::vector<uint8_t> stack;
-    while (true) {
-      int ch;
-      if (!stack.empty()) {
-        ch = stack.back();
-        stack.pop_back();
-      } else if (p < end) {
-        ch = src[p++];
-      } else {
-        break;
-      }
-      if (ch == left[ch]) {
-        out.push_back(uint8_t(ch));
-      } else {
-        stack.push_back(right[ch]);
-        stack.push_back(left[ch]);
-      }
-    }
-  }
-  out.resize(std::min<size_t>(out.size(), usize));
-  return out;
-}
-
-// A BPE block with identity tables: no compression, but the game's reader
-// accepts it (paclib.bpe_store).
-Bytes bpe_store(const Bytes& data) {
-  Bytes body;
-  for (size_t i = 0; i < data.size(); i += 0x1000) {
-    const size_t n = std::min<size_t>(0x1000, data.size() - i);
-    body.insert(body.end(), {0xFF, 0x80, 0xFE});
-    app_le16(body, uint32_t(n));
-    body.insert(body.end(), data.begin() + i, data.begin() + i + n);
-  }
-  Bytes out;
-  app(out, std::string("BPE "));
-  app_le32(out, 0x100);
-  app_le32(out, uint32_t(body.size()));
-  app_le32(out, uint32_t(data.size()));
-  app(out, body);
-  return out;
-}
-
-// --- PACH trees ------------------------------------------------------------
-
-struct Node {
-  std::string name;              // entry name (EPAC) or %04X item id (PACH)
-  Bytes raw;                     // as stored in the parent
-  bool packed = false;           // raw is a BPE block
-  Bytes data;                    // decoded
-  bool has_children = false;
-  std::vector<std::unique_ptr<Node>> children;
-  size_t align = 16;             // item alignment inside the container
-  bool dirty = false;
-  Node* parent = nullptr;
-  uint32_t sector = 0, units = 0;  // where Archive::save put it
-
-  explicit Node(std::string n, Bytes r) : name(std::move(n)), raw(std::move(r)) {
-    packed = is_bpe(raw);
-    data = packed ? bpe_decode(raw) : raw;
-    parse_children();
-  }
-
-  void parse_children() {
-    has_children = false;
-    children.clear();
-    if (data.size() < 8 || std::memcmp(data.data(), "PACH", 4) != 0) return;
-    const uint32_t count = le32(&data[4]);
-    const size_t base = 8 + size_t(count) * 12;
-    if (count > 0x4000 || base > data.size()) return;
-    std::vector<std::unique_ptr<Node>> items;
-    size_t a = 16;
-    for (uint32_t i = 0; i < count; ++i) {
-      const uint32_t id = le32(&data[8 + i * 12]), off = le32(&data[12 + i * 12]), size = le32(&data[16 + i * 12]);
-      if (base + size_t(off) + size > data.size()) return;
-      if ((base + off) % 16) a = 4;
-      items.push_back(std::make_unique<Node>(hex4(id), Bytes(data.begin() + base + off, data.begin() + base + off + size)));
-    }
-    has_children = true;
-    align = a;
-    children = std::move(items);
-    for (auto& c : children) c->parent = this;
-  }
-
-  void touch() {
-    for (Node* n = this; n != nullptr; n = n->parent) n->dirty = true;
-  }
-
-  void set_data(Bytes d) {
-    data = std::move(d);
-    has_children = false;
-    children.clear();
-    touch();
-  }
-
-  Node* child(const std::string& n) {
-    for (auto& c : children)
-      if (c->name == n) return c.get();
-    return nullptr;
-  }
-
-  Bytes build_data() {
-    if (!has_children) return data;
-    Bytes table, body;
-    const size_t base = 8 + children.size() * 12;
-    for (auto& c : children) {
-      Bytes r = c->build();
-      while ((base + body.size()) % align) body.push_back(0);
-      app_le32(table, uint32_t(std::strtoul(c->name.c_str(), nullptr, 16)));
-      app_le32(table, uint32_t(body.size()));
-      app_le32(table, uint32_t(r.size()));
-      app(body, r);
-    }
-    Bytes out;
-    app(out, std::string("PACH"));
-    app_le32(out, uint32_t(children.size()));
-    app(out, table);
-    app(out, body);
-    return out;
-  }
-
-  Bytes build() {
-    if (!dirty) return raw;
-    Bytes d = build_data();
-    return packed ? bpe_store(d) : d;
-  }
-
-  template <typename F>
-  void walk(F&& f) {
-    f(*this);
-    for (auto& c : children) c->walk(f);
-  }
-};
-
-// --- EPAC archives ---------------------------------------------------------
-
-constexpr size_t kDataStart = 0x4000;
-
-struct Group {
-  std::string name;  // 4 characters
-  std::vector<std::unique_ptr<Node>> nodes;
-};
-
-struct Archive {
-  std::vector<Group> groups;
-  uint32_t kind = 7;
-  Bytes trailer;
-
-  explicit Archive(const fs::path& path) {
-    Bytes d = read_file(path);
-    if (d.size() < kDataStart || std::memcmp(d.data(), "EPAC", 4) != 0) throw Failure("not an EPAC archive: " + path.string());
-    const uint32_t dir_size = le32(&d[4]), data_size = le32(&d[8]);
-    kind = le32(&d[12]);
-    trailer.assign(d.begin() + std::min(d.size(), kDataStart + size_t(data_size)), d.end());
-    size_t off = 0x800;
-    const size_t end = 0x800 + dir_size;
-    while (off < end) {
-      Group g;
-      g.name.assign(reinterpret_cast<const char*>(&d[off]), 4);
-      const uint32_t words = le32(&d[off + 4]);
-      off += 12;
-      for (uint32_t i = 0; i < words / 3; ++i) {
-        std::string name(reinterpret_cast<const char*>(&d[off]), 4);
-        const uint32_t sector = le32(&d[off + 4]), size = le32(&d[off + 8]);
-        const size_t start = kDataStart + size_t(sector) * 0x800;
-        if (start + size_t(size) * 0x100 > d.size()) throw Failure("truncated archive: " + path.string());
-        g.nodes.push_back(std::make_unique<Node>(name, Bytes(d.begin() + start, d.begin() + start + size_t(size) * 0x100)));
-        off += 12;
-      }
-      groups.push_back(std::move(g));
-    }
-  }
-
-  Group* group(const std::string& name) {
-    for (auto& g : groups) {
-      std::string n = g.name;
-      while (!n.empty() && n.back() == ' ') n.pop_back();
-      if (n == name) return &g;
-    }
-    return nullptr;
-  }
-
-  // "/BATS/INIT/001D/0003/0001"
-  Node* find(const std::string& path) {
-    std::vector<std::string> parts;
-    std::stringstream ss(path);
-    std::string item;
-    while (std::getline(ss, item, '/'))
-      if (!item.empty()) parts.push_back(item);
-    if (parts.size() < 2) return nullptr;
-    Group* g = group(parts[0]);
-    if (g == nullptr) return nullptr;
-    Node* node = nullptr;
-    for (auto& n : g->nodes) {
-      std::string name = n->name;
-      while (!name.empty() && name.back() == ' ') name.pop_back();
-      if (name == parts[1]) node = n.get();
-    }
-    for (size_t i = 2; node != nullptr && i < parts.size(); ++i) node = node->child(parts[i]);
-    return node;
-  }
-
-  Bytes save(const fs::path& path) {
-    Bytes directory, body;
-    for (auto& g : groups) {
-      app(directory, g.name);
-      app_le32(directory, uint32_t(g.nodes.size() * 3));
-      app_le32(directory, 0);
-      for (auto& n : g.nodes) {
-        Bytes raw = n->build();
-        pad_to(raw, 0x100);
-        n->sector = uint32_t(body.size() / 0x800);
-        n->units = uint32_t(raw.size() / 0x100);
-        app(directory, n->name);
-        app_le32(directory, n->sector);
-        app_le32(directory, n->units);
-        app(body, raw);
-        pad_to(body, 0x800);
-      }
-    }
-    if (directory.size() > kDataStart - 0x800) throw Failure("archive directory too large");
-    Bytes out;
-    app(out, std::string("EPAC"));
-    app_le32(out, uint32_t(directory.size()));
-    app_le32(out, uint32_t(body.size()));
-    app_le32(out, kind);
-    out.resize(0x800, 0);
-    app(out, directory);
-    out.resize(kDataStart, 0);
-    app(out, body);
-    app(out, trailer);
-    write_file(path, out);
-    return out;
-  }
-
-  // Its section of an index file (after save).
-  Bytes index_section() const {
-    Bytes out;
-    for (auto& g : groups) {
-      app(out, g.name);
-      app_be32(out, uint32_t(g.nodes.size() * 3) << 20);
-      app_be32(out, 0);
-      for (auto& n : g.nodes) {
-        app(out, n->name);
-        app_be32(out, n->sector);
-        app_be32(out, n->units);
-      }
-    }
-    return out;
-  }
-};
-
-// --- index files (catalog_hd.arc / catalog_sd.arc) --------------------------
-
-std::vector<Bytes> arc_sections(const Bytes& d) {
-  if (d.size() < 4 || d[0] != 0xFF || d[1] != 0 || d[2] != 0 || d[3] != 0) throw Failure("bad index file");
-  std::vector<Bytes> sections;
-  size_t pos = 4, start = 4;
-  while (pos + 4 <= d.size()) {
-    if (d[pos] == 0xFF && d[pos + 1] == 0xFF) {
-      sections.emplace_back(d.begin() + start, d.begin() + pos);
-      if (d[pos + 2] == 0xFF && d[pos + 3] == 0xFF) return sections;
-      pos += 4;
-      start = pos;
-      continue;
-    }
-    const uint32_t head = be32(&d[pos + 4]);
-    const size_t name_len = (head & 0x1000) ? 8 : 4;
-    pos += 12 + size_t(head >> 20) / (2 + name_len / 4) * (name_len + 8);
-  }
-  sections.emplace_back(d.begin() + start, d.begin() + std::min(pos, d.size()));
-  return sections;
-}
-
-Bytes arc_join(const std::vector<Bytes>& sections) {
-  Bytes out = {0xFF, 0, 0, 0};
-  for (size_t i = 0; i < sections.size(); ++i) {
-    if (i) {
-      app_be16(out, 0xFFFF);
-      app_be16(out, uint32_t(i));
-    }
-    app(out, sections[i]);
-  }
-  out.insert(out.end(), {0xFF, 0xFF, 0xFF, 0xFF});
-  return out;
 }
 
 // --- part tables -----------------------------------------------------------
@@ -749,7 +387,7 @@ struct CharacterPack {
 
   explicit CharacterPack(const fs::path& path) {
     Bytes d = read_file(path);
-    if (d.size() < kDataStart || std::memcmp(d.data(), "EPK8", 4) != 0) throw Failure("not a character pack: " + path.string());
+    if (d.size() < kDataStart || std::memcmp(d.data(), "EPK8", 4) != 0) throw Failure("not a character pack: " + Utf8(path));
     const uint32_t data_size = le32(&d[8]);
     head.assign(d.begin(), d.begin() + kDataStart);
     group.assign(reinterpret_cast<const char*>(&d[0x800]), 4);
@@ -758,7 +396,7 @@ struct CharacterPack {
       const size_t o = 0x80C + size_t(i) * 16;
       const uint32_t sector = le32(&d[o + 8]), units = le32(&d[o + 12]);
       const size_t start = kDataStart + size_t(sector) * 0x800;
-      if (start + size_t(units) * 0x100 > d.size()) throw Failure("truncated character pack: " + path.string());
+      if (start + size_t(units) * 0x100 > d.size()) throw Failure("truncated character pack: " + Utf8(path));
       entries.emplace_back(std::string(reinterpret_cast<const char*>(&d[o]), 8),
                            Bytes(d.begin() + start, d.begin() + start + size_t(units) * 0x100));
     }
@@ -847,7 +485,7 @@ SourcePackage source_package(const fs::path& root) {
   std::error_code ec;
   if (!fs::is_directory(packages, ec)) return best;
   for (auto& e : fs::directory_iterator(packages, ec)) {
-    if (!e.is_directory() || e.path().filename().string() == kPackageName) continue;
+    if (!e.is_directory() || Utf8(e.path().filename()) == kPackageName) continue;
     std::ifstream in(e.path() / "info" / "catalog.dlc", std::ios::binary);
     char head[24] = {};
     if (!in.read(head, sizeof(head)) || std::string(head, 4) != "DLCC") continue;
@@ -1040,7 +678,7 @@ void add_motion_records(Archive& misc, const Robot& robot) {
   if (!fs::is_regular_file(file)) return;
   const Bytes add = read_file(file);
   constexpr size_t kRecord = 116;
-  if (add.size() % kRecord) throw Failure(file.string() + ": not whole 116-byte records");
+  if (add.size() % kRecord) throw Failure(Utf8(file) + ": not whole 116-byte records");
   for (const char* section : {"BATS", "BATH"}) {
     Node* node = misc.find(std::string("/") + section + "/INIT/000D/0000");
     if (node == nullptr) continue;
@@ -1257,7 +895,7 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
   const fs::path& src = source_pack.dir;
   const uint32_t data_version = source_pack.version + 1;
   if (src.empty() && !robots.empty())
-    throw Failure("the official DLC is not installed (no add-on package with the robot part archives in " + packages.string() + ")");
+    throw Failure("the official DLC is not installed (no add-on package with the robot part archives in " + Utf8(packages) + ")");
   const fs::path out = packages / kPackageName;
   const fs::path header_path = base / "Headers" / "00000002" / (std::string(kPackageName) + ".header");
   fs::remove_all(out);
@@ -1306,8 +944,8 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
     auto stock_archive = [&](int group, int n) -> Archive* {
       const fs::path path = stock_archive_path(group, n, game, src);
       if (group == 3) return eds[n].get();
-      if (!stock.count(path.string())) stock[path.string()] = std::make_unique<Archive>(path);
-      return stock[path.string()].get();
+      if (!stock.count(Utf8(path))) stock[Utf8(path)] = std::make_unique<Archive>(path);
+      return stock[Utf8(path)].get();
     };
 
     // Every robot's part ids by slot, for the clean-up of removed mods at the
@@ -1683,7 +1321,7 @@ std::string read_name(const fs::path& robot_txt, std::string* base = nullptr, St
       const int field = StatField(key);
       const std::vector<int> slots = StatSlots(section);
       if (field < 0 || slots.empty()) {
-        REXLOG_WARN("[mods] {}: [{}] {} is not a stat the game has (ignored)", robot_txt.string(), section, key);
+        REXLOG_WARN("[mods] {}: [{}] {} is not a stat the game has (ignored)", Utf8(robot_txt), section, key);
       } else if (stats != nullptr) {
         for (int slot : slots) (*stats)[slot][field] = std::atoi(value.c_str());
       }
@@ -1696,7 +1334,7 @@ std::string read_name(const fs::path& robot_txt, std::string* base = nullptr, St
       if (id >= 0 && id < kIndexSpace && std::to_string(id) == value) {
         *wanted_index = id;
       } else {
-        REXLOG_WARN("[mods] {}: id must be a number from 0 to {} (ignored: {})", robot_txt.string(), kIndexSpace - 1, value);
+        REXLOG_WARN("[mods] {}: id must be a number from 0 to {} (ignored: {})", Utf8(robot_txt), kIndexSpace - 1, value);
       }
     }
     if (key == "based_on" && base != nullptr) {
@@ -1726,14 +1364,15 @@ std::vector<Robot> scan(const std::vector<fs::path>& places, std::string& signat
     if (!fs::is_directory(place, ec)) continue;
     std::vector<fs::path> here;
     for (auto& e : fs::directory_iterator(place, ec))
-      if (e.is_directory() && e.path().filename().string()[0] != '.') here.push_back(e.path());
+      if (e.is_directory() && Utf8(e.path().filename())[0] != '.') here.push_back(e.path());
     std::sort(here.begin(), here.end());
     folders.insert(folders.end(), here.begin(), here.end());
   }
   for (const fs::path& folder : folders) {
     const fs::path robot_txt = folder / "robot.txt";
     if (!fs::is_regular_file(robot_txt)) {
-      REXLOG_WARN("[mods] {}: no robot.txt, skipped", folder.filename().string());
+      if (fs::is_regular_file(folder / "arena.txt")) continue;   // an arena: InstallArenas
+      REXLOG_WARN("[mods] {}: no robot.txt, skipped", Utf8(folder.filename()));
       continue;
     }
     std::string base = "BASENJA";
@@ -1783,11 +1422,11 @@ std::vector<Robot> scan(const std::vector<fs::path>& places, std::string& signat
       robot.owner = keys["owner"].substr(0, 63);
       if (name.empty() || !full_robot_slot_ok(robot.robot_index) || robot.character < 1 || robot.character > 999 ||
           (!fs::is_regular_file(folder / "character.bin") && !fs::is_regular_file(folder / "character_02.bin"))) {
-        Notice(folder.filename().string() + " not loaded: a full robot needs name, robot (a free robot slot), character and character.bin");
+        Notice(Utf8(folder.filename()) + " not loaded: a full robot needs name, robot (a free robot slot), character and character.bin");
         continue;
       }
       if (std::find(g_full_robot_indices.begin(), g_full_robot_indices.end(), robot.robot_index) != g_full_robot_indices.end()) {
-        Notice(folder.string() + " not loaded: robot " + std::to_string(robot.robot_index) + " is already taken by another robot folder");
+        Notice(Utf8(folder) + " not loaded: robot " + std::to_string(robot.robot_index) + " is already taken by another robot folder");
         continue;
       }
       robot.models = folder;
@@ -1802,7 +1441,7 @@ std::vector<Robot> scan(const std::vector<fs::path>& places, std::string& signat
       std::sort(files.begin(), files.end());
       for (const fs::path& f : files) {
         const auto t = static_cast<long long>(fs::last_write_time(f).time_since_epoch().count());
-        sig += f.filename().string() + " " + std::to_string(fs::file_size(f)) + " " + std::to_string(t) + "\n";
+        sig += Utf8(f.filename()) + " " + std::to_string(fs::file_size(f)) + " " + std::to_string(t) + "\n";
       }
       signature += sig;
       robot.sig = sig;
@@ -1819,7 +1458,7 @@ std::vector<Robot> scan(const std::vector<fs::path>& places, std::string& signat
     const bool from_source = RobotSource::HasSource(folder);
     const bool has_built = fs::is_regular_file(built / "ed07_M_07D7.bin") || fs::is_regular_file(built / "ed07_MBBF_07D7.bin");
     if (name.empty()) {
-      Notice(folder.filename().string() + " not loaded: its robot.txt needs a name (name = ...)");
+      Notice(Utf8(folder.filename()) + " not loaded: its robot.txt needs a name (name = ...)");
       continue;
     }
     if (!from_source && !has_built) {
@@ -1841,7 +1480,7 @@ std::vector<Robot> scan(const std::vector<fs::path>& places, std::string& signat
     for (const fs::path& f : files) {
       // (libc++ on Android keeps file times as __int128: narrow for to_string)
       const auto t = static_cast<long long>(fs::last_write_time(f).time_since_epoch().count());
-      sig += f.filename().string() + " " + std::to_string(fs::file_size(f)) + " " + std::to_string(t) + "\n";
+      sig += Utf8(f.filename()) + " " + std::to_string(fs::file_size(f)) + " " + std::to_string(t) + "\n";
     }
     signature += sig;
     Robot robot{name, from_source ? folder : built, 0, base, stats};
@@ -1966,12 +1605,12 @@ std::vector<std::string> read_saves(const fs::path& root) {
   std::vector<std::string> saves;
   std::error_code ec;
   for (const auto& profile : fs::directory_iterator(root, ec)) {
-    const std::string name = profile.path().filename().string();
+    const std::string name = Utf8(profile.path().filename());
     if (!profile.is_directory() || name.size() != 16 || name == "0000000000000000") continue;
     const fs::path title = profile.path() / kTitle;
     if (!fs::is_directory(title, ec)) continue;
     for (const auto& f : fs::recursive_directory_iterator(title, ec)) {
-      std::string file = f.path().filename().string();
+      std::string file = Utf8(f.path().filename());
       std::transform(file.begin(), file.end(), file.begin(), [](char c) { return char(std::tolower(uint8_t(c))); });
       if (f.is_regular_file() && file == "savedata.dat") saves.push_back(read_text(f.path()));
     }
@@ -2054,7 +1693,7 @@ void check_robots(std::vector<Robot>& robots, const fs::path& root, const fs::pa
       if (space != std::string::npos) cached[line.substr(0, space)] = line.substr(space + 1);
     }
   }
-  std::string stamp = src.filename().string();
+  std::string stamp = Utf8(src.filename());
   for (const fs::path& p : {update_in / "pac" / "misc.pac", update_in / "pac" / "string.pac"}) {
     std::error_code ec;
     stamp += " " + std::to_string(static_cast<long long>(fs::last_write_time(p, ec).time_since_epoch().count()));
@@ -2125,6 +1764,10 @@ std::vector<std::string> Notices() {
   return g_notices;
 }
 
+void AddNotice(const std::string& text) { Notice(text); }
+
+fs::path AddonFolder(const fs::path& user_data_root) { return source_package(user_data_root).dir; }
+
 std::vector<int> FullRobotIndices() { return g_full_robot_indices; }
 
 bool FullRobotHidden(int robot_index) {
@@ -2149,9 +1792,9 @@ bool FullRobotMotionAct(int robot_index, uint32_t act, uint32_t* own) {
 }
 const std::vector<uint8_t>& FullRobotMotionEvents() { return g_full_robot_motion_events; }
 
-std::string FullRobotFolder(int robot_index) {
+fs::path FullRobotFolder(int robot_index) {
   const auto it = g_full_robot_folders.find(robot_index);
-  return it == g_full_robot_folders.end() ? std::string() : it->second.string();
+  return it == g_full_robot_folders.end() ? fs::path() : it->second;
 }
 
 bool FullRobotParts(int robot_index, uint32_t ids[11]) {
@@ -2162,6 +1805,12 @@ bool FullRobotParts(int robot_index, uint32_t ids[11]) {
 }
 
 void InstallOnce(rex::PathConfig& paths);
+
+// Where mod folders are looked for.
+std::vector<fs::path> ModPlaces(const rex::PathConfig& paths) {
+  const std::string dir = REXCVAR_GET(realsteel_mods_dir);
+  return {dir.empty() ? exe_dir() / "mods" : fs::path(dir), fs::path(paths.user_data_root) / "imported"};
+}
 
 void Install(rex::PathConfig& paths) {
   // Our menu wording, whichever text table the game ends up reading (an
@@ -2178,18 +1827,24 @@ void Install(rex::PathConfig& paths) {
     paths.update_data_root = update_in;
     InstallOnce(paths);
   }
+  std::vector<fs::path> arena_places = ModPlaces(paths);
+#ifdef __ANDROID__
+  // the arena that comes with the game, unpacked by the launcher (desktop: in mods/)
+  if (const char* bundled = std::getenv("REALSTEEL_BUNDLED")) arena_places.emplace_back(bundled);
+#endif
+  InstallArenas(paths, arena_places);
 }
 
 void InstallOnce(rex::PathConfig& paths) {
   try {
-    const std::string dir = REXCVAR_GET(realsteel_mods_dir);
-    const fs::path mods = dir.empty() ? exe_dir() / "mods" : fs::path(dir);
+    const std::vector<fs::path> places = ModPlaces(paths);
+    const fs::path& mods = places[0];
     std::string signature = "loader 22 ";   // bump when the package layout changes (11: DLC stages 4-9, 15: unique sort keys, 18: newest add-on)
     {
       std::lock_guard<std::mutex> lock(g_notice_mutex);
       g_notices.clear();
     }
-    std::vector<Robot> robots = scan({mods, paths.user_data_root / "imported"}, signature);
+    std::vector<Robot> robots = scan(places, signature);
     const fs::path root = paths.user_data_root;
     if (!robots.empty()) {
       // The mod package is made from the newest official add-on package: no
@@ -2198,7 +1853,7 @@ void InstallOnce(rex::PathConfig& paths) {
       const fs::path& src = source_pack.dir;
       if (!src.empty()) {
         // adding or removing add-ons can change the source: rebuild then
-        signature += "source " + src.filename().string() + " v" + std::to_string(source_pack.version) + "\n";
+        signature += "source " + Utf8(src.filename()) + " v" + std::to_string(source_pack.version) + "\n";
         REXLOG_INFO("[mods] built on add-on {} (data version {})", source_pack.number, source_pack.version);
       }
       if (src.empty()) {
@@ -2222,7 +1877,7 @@ void InstallOnce(rex::PathConfig& paths) {
       const std::vector<std::string> saves = read_saves(root);
       if (!mod_ids.empty()) {
         REXLOG_INFO("[mods] clean-up: {} save(s) found in {}, part ids known for {} robot(s)",
-                    saves.size(), root.string(), mod_ids.size());
+                    saves.size(), Utf8(root), mod_ids.size());
       }
       // Which removed robots no save uses. A save that has seen the mod
       // package refuses to load once the package is gone altogether ("your
@@ -2279,19 +1934,19 @@ void InstallOnce(rex::PathConfig& paths) {
     // the source data is part of the signature so a changed DLC or update
     // rebuilds too
     for (const fs::path& p : {paths.update_data_root / "pac" / "misc.pac", paths.update_data_root / "pac" / "string.pac"})
-      signature += p.filename().string() + " " + std::to_string(static_cast<long long>(fs::last_write_time(p).time_since_epoch().count())) + "\n";
+      signature += Utf8(p.filename()) + " " + std::to_string(static_cast<long long>(fs::last_write_time(p).time_since_epoch().count())) + "\n";
     const bool package_stale = !robots.empty() && read_text(package / "mods_signature.txt") != signature;
     if (robots.empty() && fs::is_directory(package)) {
-      REXLOG_INFO("[mods] no robots in {}: removing the mod package", mods.string());
+      REXLOG_INFO("[mods] no robots in {}: removing the mod package", Utf8(mods));
       fs::remove_all(package);
     }
     if (package_stale || read_text(update_out / "mods_signature.txt") != signature) {
       const auto t0 = std::chrono::steady_clock::now();
       build_package(root, paths.game_data_root, paths.update_data_root, update_out, robots, signature);
       const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-      REXLOG_INFO("[mods] {} robot(s) installed from {} in {} ms", robots.size(), mods.string(), ms);
+      REXLOG_INFO("[mods] {} robot(s) installed from {} in {} ms", robots.size(), Utf8(mods), ms);
     } else {
-      REXLOG_INFO("[mods] {} robot(s) from {} already installed", robots.size(), mods.string());
+      REXLOG_INFO("[mods] {} robot(s) from {} already installed", robots.size(), Utf8(mods));
     }
     paths.update_data_root = update_out;
     // full robots' own parts (their stats), for the part-list hook

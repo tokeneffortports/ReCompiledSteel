@@ -89,6 +89,9 @@ cp "$WORK/dex/classes.dex" "$WORK/pkg/"
 mkdir -p "$WORK/pkg/assets/licenses"
 cp "$SRC/LICENSE" "$WORK/pkg/assets/"
 cp "$SRC/packaging/licenses/"* "$WORK/pkg/assets/licenses/"
+# The example arena (BundledMods.java unpacks it).
+mkdir -p "$WORK/pkg/assets/mods/old_zoo"
+cp "$SRC/arenas/old_zoo/"{arena.txt,arena.obj,arena.mtl,README.md} "$SRC/arenas/old_zoo/"*.png "$WORK/pkg/assets/mods/old_zoo/"
 ls -la "$WORK/pkg/lib/arm64-v8a"
 
 echo "== Assembling, aligning, signing =="

@@ -14,6 +14,11 @@
 
 #pragma once
 
+#if defined(_MSC_VER) && !defined(__clang__)  // the offline replayer's compiler
+#include <stdlib.h>
+#define __builtin_bswap16 _byteswap_ushort
+#define __builtin_bswap32 _byteswap_ulong
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
