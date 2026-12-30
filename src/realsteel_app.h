@@ -16,10 +16,17 @@
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/rex_app.h>
+#include <rex/system/kernel_state.h>
+// XXH64 compiled in here (the SDK's library only exports the XXH3 functions).
+#define XXH_INLINE_ALL
+#include <xxhash.h>
 
 #include <algorithm>
 #include <ctime>
+#include <cstdint>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -80,6 +87,51 @@ class RealsteelApp : public rex::ReXApp {
       old.erase(old.begin());
     }
     REXLOG_INFO("Saves backed up to {} ({} kept)", target.string(), old.size());
+  }
+
+  // The exact game and title update the port is built from (2026-10-27, an
+  // Android report: other files started code the build does not have and
+  // the game crashed on its way out). XXH64 of default.xex / default.xexp
+  // (SHA-256 D33B4336... / 8780F37E...), and of the game's code in memory
+  // once the update is applied.
+  static constexpr uint64_t kGameXexHash = 0x677efa6d90126f5aull;
+  static constexpr uint64_t kUpdateXexpHash = 0xa50fa0cee9f54523ull;
+  static constexpr uint64_t kPatchedCodeHash = 0x3ac317985be085d6ull;
+
+  static uint64_t FileHash(const std::filesystem::path& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return 0;
+    std::vector<char> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return XXH64(data.data(), data.size(), 0);
+  }
+
+  // What to do about missing or wrong game files, per platform.
+  static const char* InstallHint() {
+#ifdef _WIN32
+    return "Run RealSteelSetup.exe in this folder and point it at your Xbox 360 files: it installs "
+           "the game, its title update and your add-ons.";
+#elif defined(__ANDROID__)
+    return "Press \"Install game files\" in the launcher and pick the folder with your Xbox 360 "
+           "files: it installs the game, its title update and your add-ons.";
+#else
+    return "Run realsteel-setup in this folder and point it at your Xbox 360 files: it installs "
+           "the game, its title update and your add-ons.";
+#endif
+  }
+
+  // Says what is wrong and ends the program without running the game's
+  // shutdown (which can itself fail when the game never started properly).
+  [[noreturn]] static void StopWithMessage(const std::string& what) {
+    REXLOG_ERROR("{} {}", what, InstallHint());
+    rex::FlushLogging();  // before the message waits for the player
+    const std::string text = what + "\n\n" + InstallHint();
+#ifdef _WIN32
+    MessageBoxA(nullptr, text.c_str(), "ReCompiled Steel", MB_OK | MB_ICONINFORMATION);
+#else
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "ReCompiled Steel", text.c_str(), nullptr);
+#endif
+    rex::FlushLogging();
+    std::_Exit(1);
   }
 
   using rex::ReXApp::ReXApp;
@@ -158,6 +210,19 @@ class RealsteelApp : public rex::ReXApp {
   // With the built-in GPU service nothing draws into the SDK window, so the
   // native renderer presents there (one window, normal focus/fullscreen).
   void OnPreLaunchModule() override {
+    // The title update really applied: the game's code in memory is the one
+    // the build was made from (the files can be right and the patch still
+    // fail).
+    {
+      const uint8_t* membase = rex::system::kernel_state()->memory()->virtual_membase();
+      const uint64_t code = XXH64(membase + PPCImageConfig.code_base, PPCImageConfig.code_size, 0);
+      REXLOG_INFO("Game code check: {:016x} ({} bytes at {:08x})", code, PPCImageConfig.code_size,
+                  PPCImageConfig.code_base);
+      if (code != kPatchedCodeHash) {
+        StopWithMessage("The Real Steel title update could not be applied to the game, so it cannot "
+                        "start. Copy the game and its title update again from your Xbox 360.");
+      }
+    }
     if (realsteel::gpu::Enabled() && window() != nullptr) {
       realsteel::host_window::Attach(window());
       // Settings page + overlays, drawn by the native renderer.
@@ -203,30 +268,21 @@ class RealsteelApp : public rex::ReXApp {
     const bool no_update = !no_game &&
         (!std::filesystem::is_regular_file(paths.game_data_root / "default.xexp", ec) ||
          paths.update_data_root.empty());
-    if (no_game || no_update) {
-      const char* what = no_game
-          ? "The game files are not installed yet."
-          : "The Real Steel title update is missing. ReCompiled Steel needs it: the game "
-            "is built for the updated version.";
-#ifdef _WIN32
-      const char* how = "Run RealSteelSetup.exe in this folder and point it at your Xbox 360 "
-                        "files: it installs the game, its title update and your add-ons.";
-#elif defined(__ANDROID__)
-      const char* how = "Press \"Install game files\" in the launcher and pick the folder with "
-                        "your Xbox 360 files: it installs the game, its title update and your add-ons.";
-#else
-      const char* how = "Run realsteel-setup in this folder and point it at your Xbox 360 "
-                        "files: it installs the game, its title update and your add-ons.";
-#endif
-      REXLOG_ERROR("{} {}", what, how);
-      const std::string text = std::string(what) + "\n\n" + how;
-#ifdef _WIN32
-      MessageBoxA(nullptr, text.c_str(), "ReCompiled Steel", MB_OK | MB_ICONINFORMATION);
-#else
-      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "ReCompiled Steel", text.c_str(), nullptr);
-#endif
-      rex::FlushLogging();
-      std::exit(1);
+    if (no_game) StopWithMessage("The game files are not installed yet.");
+    if (no_update) {
+      StopWithMessage("The Real Steel title update is missing. ReCompiled Steel needs it: the game "
+                      "is built for the updated version.");
+    }
+    // The right version, undamaged: anything else would run game code the
+    // build does not have.
+    if (FileHash(paths.game_data_root / "default.xex") != kGameXexHash) {
+      StopWithMessage("Your Real Steel game file (default.xex) is not the version ReCompiled Steel "
+                      "is built for, or it is damaged. Copy the game again from your Xbox 360.");
+    }
+    if (FileHash(paths.game_data_root / "default.xexp") != kUpdateXexpHash) {
+      StopWithMessage("Your Real Steel title update (default.xexp) is not the version ReCompiled "
+                      "Steel is built for, or it is damaged. Copy the title update again from your "
+                      "Xbox 360.");
     }
     BackupSaves(paths.user_data_root);
     realsteel::mods::Install(paths);

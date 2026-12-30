@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -719,6 +720,7 @@ bool full_robot_slot_ok(int index) {
          (index >= 126 && index <= 129) || (index >= 203 && index <= 219);
 }
 std::vector<int> g_full_robot_indices;
+std::set<uint32_t> g_full_robot_sort_keys;   // sort keys given to full robots in this build
 std::vector<int> g_full_robot_hidden;   // select = 0
 std::map<int, std::vector<uint32_t>> g_full_robot_parts;   // robot index -> part ids of slots 1..10
 std::map<int, std::string> g_full_robot_names;
@@ -889,7 +891,32 @@ void add_full_robot_records(Archive& chetc, const Robot& robot) {
   put_text(rec, b + 98, 48, robot.title);
   put_text(rec, b + 292, 64, robot.owner);
   rec[b + 392] = 1;
-  if (robot.sort > 0) put_le16(&rec[b + 398], uint32_t(robot.sort));
+  // The sort key must be its own: character select's list builder drops
+  // robots that share one (2026-12-16: five hidden league copies kept
+  // Atom's key 1, so Atom vanished from local multiplayer, the Jaegers
+  // were listed twice and the screen opened showing Atom's body). A taken
+  // key moves to the next free one; none given (hidden copies) goes far
+  // above every stock key.
+  {
+    // Records that full robots replace (their own, and the game's unused
+    // ones they take over, e.g. 116-119) do not count.
+    std::map<uint32_t, std::string> taken;   // key -> record holding it
+    for (const auto& child : dat->children) {
+      if (child->data.size() < b + 400) continue;
+      bool replaced = false;
+      for (int index : g_full_robot_indices) replaced = replaced || child->name == hex4(uint32_t(index));
+      if (!replaced) taken.emplace(le16(&child->data[b + 398]), child->name);
+    }
+    for (uint32_t k : g_full_robot_sort_keys) taken.emplace(k, "another full robot");
+    uint32_t key = robot.sort > 0 ? uint32_t(robot.sort) : 0x1000;
+    while (taken.count(key) != 0) ++key;
+    if (robot.sort > 0 && key != uint32_t(robot.sort)) {
+      REXLOG_INFO("[mods] {}: sort key {} is taken (record {}), using {}", robot.full_name, robot.sort,
+                  taken[uint32_t(robot.sort)], key);
+    }
+    put_le16(&rec[b + 398], key);
+    g_full_robot_sort_keys.insert(key);
+  }
   rec[b + 400] = uint8_t(robot.robot_index);
   rec[b + 412] = uint8_t(robot.character);
   rec[b + 414] = 0;
@@ -1644,6 +1671,7 @@ std::string read_name(const fs::path& robot_txt, std::string* base = nullptr, St
 std::vector<Robot> scan(const std::vector<fs::path>& places, std::string& signature) {
   std::vector<Robot> robots;
   g_full_robot_indices.clear();
+  g_full_robot_sort_keys.clear();
   g_full_robot_hidden.clear();
   g_full_robot_names.clear();
   g_full_robot_folders.clear();
@@ -2108,7 +2136,7 @@ void InstallOnce(rex::PathConfig& paths) {
   try {
     const std::string dir = REXCVAR_GET(realsteel_mods_dir);
     const fs::path mods = dir.empty() ? exe_dir() / "mods" : fs::path(dir);
-    std::string signature = "loader 14 ";   // bump when the package layout changes (11: DLC stages 4-9)
+    std::string signature = "loader 17 ";   // bump when the package layout changes (11: DLC stages 4-9, 15: unique sort keys)
     {
       std::lock_guard<std::mutex> lock(g_notice_mutex);
       g_notices.clear();

@@ -3,6 +3,8 @@ package com.recompiledsteel.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.pm.FeatureInfo;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -293,6 +295,18 @@ public class LauncherActivity extends Activity {
         text.setSpan(new ForegroundColorSpan(MUTED), v, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
+    private static final int VULKAN_1_3 = (1 << 22) | (3 << 12);
+
+    // The Vulkan version the system driver reports to Android (0 = none).
+    private int vulkanVersion() {
+        FeatureInfo[] features = getPackageManager().getSystemAvailableFeatures();
+        if (features == null) return 0;
+        for (FeatureInfo f : features) {
+            if (PackageManager.FEATURE_VULKAN_HARDWARE_VERSION.equals(f.name)) return f.version;
+        }
+        return 0;
+    }
+
     private void refresh() {
         boolean canRead = RunState.hasFileAccess();
         File root = RunState.dataRoot();
@@ -318,6 +332,19 @@ public class LauncherActivity extends Activity {
         boolean custom = GpuDriver.selected(this) != null;
         line(text, custom ? WARN : MUTED, "Graphics driver",
              custom ? GpuDriver.label(this) + " - at your own risk" : GpuDriver.label(this));
+        // The renderer is built for Vulkan 1.3; 1.1 / 1.2 drivers work only
+        // with the extensions it needs (2026-10-27: say so before Start).
+        int vk = vulkanVersion();
+        String vkName = (vk >>> 22) + "." + ((vk >>> 12) & 0x3ff);
+        String customNote = custom ? " (system driver; the custom driver may differ)" : "";
+        if (vk == 0) {
+            line(text, BAD, "Vulkan", "not reported by this device - the game needs Vulkan 1.3" + customNote);
+        } else if (vk >= VULKAN_1_3) {
+            line(text, GOOD, "Vulkan", vkName + " (supported)" + customNote);
+        } else {
+            line(text, WARN, "Vulkan", vkName + customNote + " - ReCompiled Steel needs Vulkan 1.3, or "
+                 + "1.1 / 1.2 with the features it uses. It may not start, or may not run well.");
+        }
         if (text.length() > 0) text.delete(text.length() - 1, text.length());
         status.setText(text);
 

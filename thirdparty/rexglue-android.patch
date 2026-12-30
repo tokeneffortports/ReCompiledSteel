@@ -124,6 +124,27 @@ index 50638d6..17dc41d 100644
  
  namespace rex {
  namespace ui {
+diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
+index 20a2cd8..0f9f4a3 100644
+--- a/src/audio/sdl/sdl_audio_driver.cpp
++++ b/src/audio/sdl/sdl_audio_driver.cpp
+@@ -75,7 +75,15 @@ bool SDLAudioDriver::Initialize() {
+ 
+   // A 1-channel device gets the stereo fold too, then SDL collapses to mono.
+   // Handing it a 6ch stream instead would use SDL's own downmix.
+-  if (obtained_spec.channels <= 2) {
++#ifdef __ANDROID__
++  // Android: always stereo. Some phones report a 6-channel output but play
++  // a 6-channel stream through their speakers as silence (ReCompiled Steel
++  // report, 2026-12: sound reached screen recordings, not the speakers).
++  const bool stereo = true;
++#else
++  const bool stereo = obtained_spec.channels <= 2;
++#endif
++  if (stereo) {
+     SDL_DestroyAudioStream(sdl_stream_);
+     sdl_stream_ = nullptr;
+     desired_spec.channels = 2;
 diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
 index 1ddafd0..8dc0abd 100644
 --- a/src/core/CMakeLists.txt

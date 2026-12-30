@@ -128,6 +128,14 @@ extern "C" REX_FUNC(sub_82152C68) {
   __imp__sub_82152C68(ctx, base);
   const int n = int(REX_LOAD_U32(list));
   if (n <= 0 || n > 225) return;
+  if (REXCVAR_GET(realsteel_dump_robots)) {
+    std::string raw;
+    for (int i = 0; i < n; ++i) {
+      raw += std::to_string(REX_LOAD_U32(list + 4 * (i + 1))) + "/" + std::to_string(REX_LOAD_U32(list + 4 * (i + 226))) +
+             (realsteel::mods::FullRobotHidden(int(REX_LOAD_U32(list + 4 * (i + 1)))) ? "H " : " ");
+    }
+    REXLOG_INFO("[robots] select list as built ({}): {}", n, raw);
+  }
   int kept = 0;
   for (int i = 0; i < n; ++i) {
     const uint32_t index = REX_LOAD_U32(list + 4 * (i + 1));
@@ -138,6 +146,23 @@ extern "C" REX_FUNC(sub_82152C68) {
     ++kept;
   }
   REX_STORE_U32(list, uint32_t(kept));
+  if (REXCVAR_GET(realsteel_dump_robots)) {
+    std::string order;
+    const uint32_t table = LoadBE32(base, 0x824B0628u);
+    for (int i = 0; i < kept; ++i) {
+      const uint32_t index = REX_LOAD_U32(list + 4 * (i + 1));
+      order += std::to_string(index) + "/" + std::to_string(REX_LOAD_U32(list + 4 * (i + 226)));
+      const uint32_t slot = index < 225 ? (uint32_t(base[0x824302E0u + 2 * index]) << 8) | base[0x824302E0u + 2 * index + 1] : 512;
+      if (table != 0 && slot < 512) {
+        const uint8_t* rec = base + table + slot * 420u;
+        char b[64];
+        std::snprintf(b, sizeof(b), "[s%u k%02x%02x i%02x%02x c%u]", slot, rec[398], rec[399], rec[400], rec[401], rec[412]);
+        order += b;
+      }
+      order += " ";
+    }
+    REXLOG_INFO("[robots] select list (caller {:#x}, {} of {}): {}", static_cast<uint32_t>(ctx.lr), kept, n, order);
+  }
 }
 
 extern "C" REX_FUNC(sub_82407508) {

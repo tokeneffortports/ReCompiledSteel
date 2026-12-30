@@ -24,8 +24,20 @@
 - **Android: custom graphics drivers that come with extra libraries** (some
   Qualcomm driver packages) now load: the launcher keeps the other libraries
   of the zip beside the driver.
+- **Android: Vulkan check on the launcher.** The status card shows the
+  Vulkan version the device's driver reports, with a warning when it is
+  older than the 1.3 the game is built for.
+- **Left and right Shift, Ctrl and Alt** can be bound to different actions
+  on Windows (contributed by Ariphion). Bindings to plain Shift, Ctrl and
+  Alt work as before.
+- **A clear message when the game files don't match.** The game checks
+  that your game and title update are the versions it is built for, and
+  that the update applied, and says what to do if not, instead of crashing.
 
 ## Fixed
+
+- Android: no sound on phones that report a surround (6-channel) output;
+  the game now always plays stereo on Android.
 
 - The thin line under the buttons of the game's dialogs.
 - The pre-fight title of add-on stages 4 to 9 (it showed stage 3's).
@@ -48,9 +60,9 @@ folder of each download.
 ## Checksums (SHA-256)
 
 ```
-9b50e522fb5d751c53a73fb141b7c042479b9d020298cff3e9387070c96d5417  ReCompiledSteel-windows-x64-0.3.0.zip
-1099c244e6b7ec8924ce3021999edbb067320203edd7ab9ac00da1de3f5ba729  ReCompiledSteel-linux-x64-0.3.0.tar.gz
-d6f63ef838ee5a58c0409aff533722ee50601e6e9aaf6bd950c17b2119322c8b  ReCompiledSteel-android-arm64-0.3.0.apk
+79a65011be17545e55fa42dcb287d804fcd950c3df05616f723df42753b2da19  ReCompiledSteel-windows-x64-0.3.0.zip
+450af3b37b9445e2737f8b2874adb87ca891b984db5a54eb4eaa07c192c12cb1  ReCompiledSteel-linux-x64-0.3.0.tar.gz
+1a9872907c74a153499089820d50600f5943fa0f13c59aad601a640d16af6a85  ReCompiledSteel-android-arm64-0.3.0.apk
 d835039ac94b611e048e95d40e0db7755a5bf26d442db83f468559c4a9ac7f66  ReCompiledSteel-mods-0.3.0.zip
 ```
 
