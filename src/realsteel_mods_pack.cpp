@@ -10,6 +10,7 @@
 
 #include "realsteel_mods_build.h"
 #include "realsteel_netplay.h"
+#include "realsteel_ui_text.h"
 
 #include <algorithm>
 #include <chrono>
@@ -50,9 +51,9 @@ using Bytes = std::vector<uint8_t>;
 
 constexpr const char* kTitle = "584111E0";
 constexpr const char* kPackageName = "4D4F44000000000000000000000000000000005253";  // 42 chars
+// Never change this: saves record the add-ons they need by number and the game
+// refuses a save when one is missing (realsteel_mods.cpp puts the package last).
 constexpr uint32_t kPackageNumber = 0x16;
-constexpr uint32_t kDataVersion = 7;
-constexpr const char* kSourcePrefix = "947F";
 constexpr const char* kGroup = "0003";          // the 3000-series part group
 constexpr const char* kFilePrefix = "DLC04";
 constexpr uint32_t kSourcePart = 0xBBF;
@@ -589,7 +590,11 @@ Strings add_strings(Archive& text, Node* menu_group, uint32_t src_id, const std:
           std::string old(strings[name_id].begin(), strings[name_id].end());
           while (!old.empty() && old.back() == 0) old.pop_back();
           const size_t space = old.find(' ');
-          const std::string text = space == std::string::npos ? name : name + old.substr(space);
+          std::string rest = space == std::string::npos ? "" : old.substr(space);
+          // one-word parts ("CARAPACE Lv.5"): say which part it is
+          static const char* const kNouns[] = {"", " BODY", " LEGS", " HEAD", " ARM", " ARM", " FIST", " FIST"};
+          if (slot <= 7 && (rest.empty() || rest.rfind(" Lv", 0) == 0)) rest = kNouns[slot] + rest;
+          const std::string text = name + rest;
           Bytes a(text.begin(), text.end());
           a.push_back(0);
           const std::string desc = "Mod part: " + text + " (based on " + old + ")";
@@ -646,7 +651,7 @@ Base resolve_base(const std::string& name, Archive& tu, Archive& text) {
 // The menu says "Xbox LIVE" where this port offers plain multiplayer: the
 // main-menu item, that menu's title and the session items are renamed in
 // every language table (string ids are the same in all of them).
-void rename_menu_strings(Archive& text) {
+const std::map<uint32_t, const char*>& menu_names() {
   static const std::map<uint32_t, const char*> kNames = {
       {41, "MULTIPLAYER"}, {502, "MULTIPLAYER"},
       {16054, "FIND MATCHES"}, {16055, "HOST MATCH"}, {16056, "HOST PRIVATE\nMATCH"},
@@ -664,13 +669,17 @@ void rename_menu_strings(Archive& text) {
       {25115, "Party (not available)"}, {25123, "Invite party (not available)"},
       {30511, "Online play is off.\nTurn it on in the settings (F1 or L3+R3)."},
       {30512, "This profile is unable to play online.\nCheck Online play in the settings (F1 or L3+R3)."}};
+  return kNames;
+}
+
+void rename_menu_strings(Archive& text) {
   for (auto& g : text.groups)
     for (auto& entry : g.nodes)
       entry->walk([&](Node& node) {
         if (node.has_children || node.data.size() <= 24) return;
         auto strings = read_strings(node);
         bool changed = false;
-        for (auto& [id, name] : kNames) {
+        for (auto& [id, name] : menu_names()) {
           auto it = strings.find(id);
           if (it == strings.end()) continue;
           Bytes value(name, name + std::strlen(name));
@@ -820,14 +829,37 @@ fs::path stock_archive_path(int group, int n, const fs::path& game, const fs::pa
 }
 
 // The newest official add-on package (the mod package is built on top of it).
-fs::path source_package(const fs::path& root) {
+// The game mounts the installed packages in the order of their numbers
+// (info/catalog.dlc: byte 8 the number, byte 9 the data version) and the last
+// one supplies the robots, menus and stats. The mod package is mounted last
+// (realsteel_mods.cpp), so it is made from the newest official one and holds
+// everything that one has. Found by those bytes, not by the folder's name:
+// packages can be installed under any file name.
+struct SourcePackage {
+  fs::path dir;
+  uint32_t number = 0;
+  uint32_t version = 0;
+};
+
+SourcePackage source_package(const fs::path& root) {
   const fs::path packages = root / "0000000000000000" / kTitle / "00000002";
-  fs::path src;
+  SourcePackage best;
   std::error_code ec;
-  if (fs::is_directory(packages, ec))
-    for (auto& e : fs::directory_iterator(packages, ec))
-      if (e.is_directory() && e.path().filename().string().rfind(kSourcePrefix, 0) == 0) src = e.path();
-  return src;
+  if (!fs::is_directory(packages, ec)) return best;
+  for (auto& e : fs::directory_iterator(packages, ec)) {
+    if (!e.is_directory() || e.path().filename().string() == kPackageName) continue;
+    std::ifstream in(e.path() / "info" / "catalog.dlc", std::ios::binary);
+    char head[24] = {};
+    if (!in.read(head, sizeof(head)) || std::string(head, 4) != "DLCC") continue;
+    // it must hold the part archives the mod robots are added to
+    if (!fs::is_regular_file(e.path() / "pac" / "misc.pac") || !fs::is_regular_file(e.path() / "pac" / "DLC.pac") ||
+        !fs::is_regular_file(e.path() / "pac" / "edit" / (std::string(kFilePrefix) + "_edit.pac")))
+      continue;
+    const uint32_t number = uint8_t(head[8]), version = uint8_t(head[9]);
+    if (best.dir.empty() || version > best.version || (version == best.version && number > best.number))
+      best = {e.path(), number, version};
+  }
+  return best;
 }
 
 // REALSTEEL_MODS_DUMP=<folder>: part files made from source are also written
@@ -1221,9 +1253,11 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
                    const std::vector<Robot>& robots, const std::string& signature) {
   const fs::path base = root / "0000000000000000" / kTitle;
   const fs::path packages = base / "00000002";
-  const fs::path src = source_package(root);
+  const SourcePackage source_pack = source_package(root);
+  const fs::path& src = source_pack.dir;
+  const uint32_t data_version = source_pack.version + 1;
   if (src.empty() && !robots.empty())
-    throw Failure("the official DLC is not installed (package " + std::string(kSourcePrefix) + "... missing in " + packages.string() + ")");
+    throw Failure("the official DLC is not installed (no add-on package with the robot part archives in " + packages.string() + ")");
   const fs::path out = packages / kPackageName;
   const fs::path header_path = base / "Headers" / "00000002" / (std::string(kPackageName) + ".header");
   fs::remove_all(out);
@@ -1291,17 +1325,19 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
       const std::string src_group = hex4(base.group);
       Ids ids;
       for (int slot = 1; slot <= 10; ++slot) ids[slot] = stock_max[slot] + 1 + uint32_t(robot.index);
+      // the parts' own names, in every table: with add-ons 23-26 the game reads
+      // the package's records, not the title update's
+      const Strings strings = add_strings(text, tu.find("/BATS/INIT/001D/" + src_group), base.id, robot.name);
       for (const char* section : {"BATS", "BATH"}) {
         const std::string p = std::string("/") + section + "/INIT/";
         Node* menu = misc.find(p + "001D/" + kGroup);
         Node* stats = misc.find(p + "001E/" + kGroup);
         if (menu == nullptr || stats == nullptr) throw Failure("misc.pac part tables missing");
-        add_part_tables(menu, stats, misc.find(p + "001D/" + src_group), misc.find(p + "001E/" + src_group), base.id, ids, nullptr, paint,
+        add_part_tables(menu, stats, misc.find(p + "001D/" + src_group), misc.find(p + "001E/" + src_group), base.id, ids, &strings, paint,
                         &robot.stats);
       }
       if (!robot.full)
-        add_part_tables(edit.find("/EDIT/MENU/0000"), nullptr, misc.find("/BATS/INIT/001D/" + src_group), nullptr, base.id, ids, nullptr, paint);
-      const Strings strings = add_strings(text, tu.find("/BATS/INIT/001D/" + src_group), base.id, robot.name);
+        add_part_tables(edit.find("/EDIT/MENU/0000"), nullptr, misc.find("/BATS/INIT/001D/" + src_group), nullptr, base.id, ids, &strings, paint);
       for (const char* section : {"BATS", "BATH"}) {
         const std::string p = std::string("/") + section + "/INIT/";
         add_part_tables(tu.find(p + "001D/" + kGroup), tu.find(p + "001E/" + kGroup), tu.find(p + "001D/" + src_group),
@@ -1439,13 +1475,21 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
     }
     put_le32(&bind_data[0], rows);
     put_le16(&bind_data[4], kPackageNumber);
-    put_le16(&bind_data[6], kDataVersion);
+    put_le16(&bind_data[6], data_version);
     bind->set_data(bind_data);
 
     // files: changed archives rebuilt, the rest linked or copied
     std::map<std::string, Archive*> changed = {{"pac/misc.pac", &misc},
                                                {std::string("pac/edit/") + kFilePrefix + "_edit.pac", &edit},
                                                {"pac/DLC.pac", &dlc}};
+    // Add-ons 23-26 have the title update's generation of the text table
+    // (SDB3) and the game then reads the add-on's: ours, with the robots'
+    // names, goes in there too. Older add-ons (SDB2) lose to the update's.
+    if (fs::is_regular_file(src / "pac" / "string.pac")) {
+      Archive source_text(src / "pac" / "string.pac");
+      if (!source_text.groups.empty() && !text.groups.empty() && source_text.groups[0].name == text.groups[0].name)
+        changed["pac/string.pac"] = &text;
+    }
     for (int n = 1; n <= 7; ++n) {
       char f[32];
       std::snprintf(f, sizeof(f), "pac/edit/%s_ed%02d.pac", kFilePrefix, n);
@@ -1475,7 +1519,7 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
     app_le16(catalog, 2);
     app_le16(catalog, 0x18);
     catalog.push_back(uint8_t(kPackageNumber));
-    catalog.push_back(uint8_t(kDataVersion));
+    catalog.push_back(uint8_t(data_version));
     app_le16(catalog, 2);
     app_le16(catalog, uint32_t(entries.size() / 0x40));
     app_le16(catalog, n_files);
@@ -2120,6 +2164,9 @@ bool FullRobotParts(int robot_index, uint32_t ids[11]) {
 void InstallOnce(rex::PathConfig& paths);
 
 void Install(rex::PathConfig& paths) {
+  // Our menu wording, whichever text table the game ends up reading (an
+  // installed add-on can replace the title update's, with or without mods).
+  for (const auto& [id, name] : menu_names()) realsteel::ui_text::Set(id, name);
   // The first build after an update to this loader writes mods_ids.txt; with
   // it the clean-up of unused removed mods can run, so the install is done
   // once more (the second pass usually finds nothing to change).
@@ -2137,7 +2184,7 @@ void InstallOnce(rex::PathConfig& paths) {
   try {
     const std::string dir = REXCVAR_GET(realsteel_mods_dir);
     const fs::path mods = dir.empty() ? exe_dir() / "mods" : fs::path(dir);
-    std::string signature = "loader 17 ";   // bump when the package layout changes (11: DLC stages 4-9, 15: unique sort keys)
+    std::string signature = "loader 22 ";   // bump when the package layout changes (11: DLC stages 4-9, 15: unique sort keys, 18: newest add-on)
     {
       std::lock_guard<std::mutex> lock(g_notice_mutex);
       g_notices.clear();
@@ -2147,7 +2194,13 @@ void InstallOnce(rex::PathConfig& paths) {
     if (!robots.empty()) {
       // The mod package is made from the newest official add-on package: no
       // add-ons, no mods (said once for all of them).
-      const fs::path src = source_package(root);
+      const SourcePackage source_pack = source_package(root);
+      const fs::path& src = source_pack.dir;
+      if (!src.empty()) {
+        // adding or removing add-ons can change the source: rebuild then
+        signature += "source " + src.filename().string() + " v" + std::to_string(source_pack.version) + "\n";
+        REXLOG_INFO("[mods] built on add-on {} (data version {})", source_pack.number, source_pack.version);
+      }
       if (src.empty()) {
         std::string names;
         for (const Robot& r : robots) names += (names.empty() ? "" : ", ") + r.name;

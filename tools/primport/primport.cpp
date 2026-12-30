@@ -54,18 +54,19 @@ struct Fighter {
   const char* stages;   // the league copy's places in DLC stages 4-5 ("<stage>:<rank>", rank 1 = boss)
   // Strength (2026-10-17): like the game's own robots (Zeus 0x65 in
   // multiplayer, 0x6F in the league) each fighter has a multiplayer version
-  // (~2500 battle rating) and a stronger league copy (~7000) that only
+  // (~2500 battle rating, Zeus has 2435) and a stronger league copy (over
+  // 10000 since 2026-12-30, about 7000 before) that only
   // fights in the stages above: multipliers of its own level 1 figures, and
   // the league copy's robot slot.
   double mp_boost, league_boost;
   int league_robot;
 };
 const Fighter kFighters[] = {
-    {"a", 0x64, "ch100", 0, 52, 106, 0x11, kZeus, "a", {kAtom, kAtom, kStyleC, kNoisyBoy, kZeus}, "5:1", 1.19, 1.95, 116},
-    {"b", 0x66, "ch102", 3, 53, 107, 0x12, kZeus, "b", {kZeus, kMetro, kStyleD, kKongTron, kMetro}, "4:2 5:3", 1.06, 1.65, 117},
-    {"c", 0x67, "ch103", 2, 54, 108, 0x13, kNoisyBoy, "c", {kNoisyBoy, kTwinCities, kStyleB, kTwinCities, kIdaTen}, "4:3 5:4", 1.13, 1.75, 118},
-    {"d", 0x32, "ch50", 1, 55, 109, 0x14, kZeus, "d", {kMidas, kStyleB, kStyleE, kMidas, kMidas}, "4:1 5:2", 1.08, 1.7, 119},
-    {"e", 0x33, "ch51", -1, 56, 110, 0x15, kZeus, "a", {kMetro, kStyleD, kAtom, kAtom, kTwinCities}, "4:4", 1.20, 1.8, 126},   // its pack has no motions of its own
+    {"a", 0x64, "ch100", 0, 52, 106, 0x11, kZeus, "a", {kAtom, kAtom, kStyleC, kNoisyBoy, kZeus}, "5:1", 1.19, 2.4, 116},
+    {"b", 0x66, "ch102", 3, 53, 107, 0x12, kZeus, "b", {kZeus, kMetro, kStyleD, kKongTron, kMetro}, "4:2 5:3", 1.06, 2.0, 117},
+    {"c", 0x67, "ch103", 2, 54, 108, 0x13, kNoisyBoy, "c", {kNoisyBoy, kTwinCities, kStyleB, kTwinCities, kIdaTen}, "4:3 5:4", 1.13, 2.0, 118},
+    {"d", 0x32, "ch50", 1, 55, 109, 0x14, kZeus, "d", {kMidas, kStyleB, kStyleE, kMidas, kMidas}, "4:1 5:2", 1.08, 2.2, 119},
+    {"e", 0x33, "ch51", -1, 56, 110, 0x15, kZeus, "a", {kMetro, kStyleD, kAtom, kAtom, kTwinCities}, "4:4", 1.20, 2.06, 126},   // its pack has no motions of its own
 };
 
 // Real Steel move-list slot (CHAR/PRO) -> the act of the fighter's motion for
@@ -378,7 +379,7 @@ bool Import(const fs::path& from, const fs::path& rs_game_dir, const fs::path& o
                       std::min(9, mspd + speed_up));
         std::string out = b;
         if (league) {
-          std::snprintf(b, sizeof(b), "power_charge = %d\nmobility = 8\nresilience = 8\ndamage_recovery = 7\npower_recovery = 8\n",
+          std::snprintf(b, sizeof(b), "power_charge = %d\nmobility = 9\nresilience = 9\ndamage_recovery = 8\npower_recovery = 9\n",
                         int(1600 * (1.0 + (k - 1.0) / 2)));
           out += b;
         }
@@ -406,7 +407,7 @@ bool Import(const fs::path& from, const fs::path& rs_game_dir, const fs::path& o
                     "title = IMPORTED FIGHTER\nselect = 0\n\n"
                     "stages = %s\nstage_4_name = JAEGER 1ST STAGE\nstage_5_name = JAEGER 2ND STAGE\n\n",
                     name.c_str(), name.c_str(), name.c_str(), f.league_robot, f.character, f.stages);
-      const std::string lt = std::string(text) + feel(f.league_boost, 1, true);
+      const std::string lt = std::string(text) + feel(f.league_boost, 2, true);
       write_file(ldir / "robot.txt", Bytes(lt.begin(), lt.end()));
       say("  " + ldir.string());
       ++done;

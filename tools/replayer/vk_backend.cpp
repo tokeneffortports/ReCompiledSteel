@@ -3881,7 +3881,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     // outputs pixel coordinates with w = 1. An identity viewport cannot work
     // (Vulkan clips to |xy| <= w before the viewport transform), so the
     // recompiled VS maps pixels to NDC itself when g_ViewportScale is set.
-    // The title's quads already carry the -0.5 pixel-centre offset.
+    // The title's quads carry the console's -0.5 pixel-centre offset (pixel
+    // centres at whole numbers); Vulkan's centres are at +0.5, so half a pixel
+    // is added back. Without it every blur / downsample step moved the glow up
+    // and to the left by half a pixel of its own small target (issue 7).
     const uint32_t draw_vp_w = d.vp_w != 0 ? d.vp_w : vp_w;
     const uint32_t draw_vp_h = d.vp_h != 0 ? d.vp_h : vp_h;
     if (vs->passthrough_position && draw_vp_w != 0 && draw_vp_h != 0) {
@@ -3891,8 +3894,8 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       // viewport flip) puts the title's clip-space +y at the top, so pixel
       // rows map to NDC top-down as 1 - 2y/H; a flipped viewport inverts it.
       vps[1] = (options_.flip_y ? 2.0f : -2.0f) / float(draw_vp_h);
-      vps[2] = -1.0f;
-      vps[3] = options_.flip_y ? -1.0f : 1.0f;
+      vps[2] = -1.0f + 0.5f * vps[0];
+      vps[3] = (options_.flip_y ? -1.0f : 1.0f) + 0.5f * vps[1];
     } else if (options_.picture_aspect > 0.0f && draw_vp_w * 9 == draw_vp_h * 16) {
       // Picture aspect other than 16:9 (2026-10-02): the guest still renders
       // its 16:9 frame, which the present pass stretches to the target

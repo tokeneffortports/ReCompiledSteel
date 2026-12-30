@@ -134,6 +134,55 @@ class RealsteelApp : public rex::ReXApp {
     std::_Exit(1);
   }
 
+  // Saves that cannot be written are only noticed by the game when it saves,
+  // as "the current storage device has been removed" (issue 29). Windows'
+  // Controlled folder access does this to Documents while reading still
+  // works. Checked at every start; the player can go on without saving.
+  static bool SaveFolderWritable(const std::filesystem::path& root) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (root.empty()) return true;
+    fs::create_directories(root, ec);
+    // The saves are two levels down: a block can cover only those folders.
+    std::vector<fs::path> folders = {root};
+    for (const auto& entry : fs::directory_iterator(root, ec)) {
+      const fs::path saves = entry.path() / "584111E0" / "00000001";
+      std::error_code ec2;
+      if (fs::is_directory(saves, ec2)) folders.push_back(saves);
+    }
+    for (const fs::path& folder : folders) {
+      const fs::path probe = folder / "write_test.tmp";
+      {
+        std::ofstream out(probe, std::ios::binary | std::ios::trunc);
+        if (!out || !out.write("test", 4) || !out.flush()) {
+          REXLOG_ERROR("The save folder cannot be written: {}", folder.string());
+          return false;
+        }
+      }
+      fs::remove(probe, ec);
+    }
+    return true;
+  }
+
+  static void WarnIfSavesBlocked(const std::filesystem::path& root) {
+    if (SaveFolderWritable(root)) return;
+    rex::FlushLogging();  // before the message waits for the player
+    if (rex::cvar::GetFlagByName("realsteel_native_headless") == "true") return;  // unattended tests
+#ifdef _WIN32
+    const std::wstring text =
+        L"ReCompiled Steel cannot write to its save folder, so your progress will not be saved:\n\n" + root.wstring() +
+        L"\n\nWindows may be blocking it. Open Windows Security > Virus & threat protection > Manage ransomware "
+        L"protection. If Controlled folder access is on, choose \"Allow an app through Controlled folder access\" and "
+        L"add realsteel.exe. Another antivirus program can block it the same way.\n\n"
+        L"Choose OK to play without saving, or Cancel to close the game.";
+    if (MessageBoxW(nullptr, text.c_str(), L"ReCompiled Steel", MB_OKCANCEL | MB_ICONWARNING) == IDCANCEL) std::_Exit(1);
+#else
+    const std::string text = "ReCompiled Steel cannot write to its save folder, so your progress will not be saved:\n\n" +
+                             root.string() + "\n\nCheck the folder's permissions and the free space.";
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "ReCompiled Steel", text.c_str(), nullptr);
+#endif
+  }
+
   using rex::ReXApp::ReXApp;
 
   // Where the game keeps everything: game/, tu/, settings, logs, mods/.
@@ -283,6 +332,7 @@ class RealsteelApp : public rex::ReXApp {
     if (FileHash(paths.game_data_root / "default.xex") != kGameXexHash) {
       REXLOG_WARN("default.xex is not the expected file; the game's code is checked once it is loaded");
     }
+    WarnIfSavesBlocked(paths.user_data_root);
     BackupSaves(paths.user_data_root);
     realsteel::mods::Install(paths);
     return paths;

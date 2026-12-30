@@ -23,7 +23,7 @@
   1.2 with the extensions the game needs (tested on a Retroid Pocket Nova)
 - **Your own copy of Real Steel** from an Xbox 360: the Xbox Live Arcade game
   and its title update (**required**), plus the add-on packs if you have them
-  (all 18 are supported)
+  (all 22 are supported)
 
 ## Installing
 
@@ -185,7 +185,7 @@ your own copy. Nothing from Pacific Rim comes with this project.
   you want it, and change its size, shape (circle, rounded, square or a
   curved kidney), angle, colour and see-through
 - **Local multiplayer** on one PC with two controllers
-- All 18 **add-on packs** (robots and stages), when you have them
+- All 22 **add-on packs** (robots and stages), when you have them
 - A **Cheats** tab (game speed, cash), English or Japanese, mute in the
   background, and **QUIT GAME** on the main menu (DOWNLOAD CONTENT is gone)
 

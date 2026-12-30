@@ -35,7 +35,9 @@ struct Scan {
 };
 Scan ScanFolder(const std::filesystem::path& dir);
 
-// Add-on packages directly inside |dir| (or |dir| itself when it is a file).
+// Add-ons directly inside |dir| (or |dir| itself): package files, and folders
+// an add-on was already unpacked into (info/catalog.dlc inside). An add-on that
+// is there both ways is listed once, as the package.
 std::vector<std::filesystem::path> AddonsIn(const std::filesystem::path& dir);
 
 // Where the game keeps saves and add-ons.
@@ -44,7 +46,7 @@ std::filesystem::path DefaultUserRoot();
 struct Plan {
   std::filesystem::path game;                  // the game package (required)
   std::filesystem::path update;                // the title update package (optional)
-  std::vector<std::filesystem::path> addons;   // add-on packages (optional)
+  std::vector<std::filesystem::path> addons;   // add-on packages or unpacked folders (optional)
   std::filesystem::path dest;                  // the game folder (realsteel.exe's)
   std::filesystem::path user_root;             // DefaultUserRoot() unless overridden
 };

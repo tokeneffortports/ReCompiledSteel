@@ -41,6 +41,18 @@ extern "C" REX_FUNC(sub_821F9D98) {
   }
 }
 
+// An add-on's number. sub_82116080 sorts the installed add-ons by it and mounts
+// them in that order; the last one supplies the robots, menus and stats. The
+// mod package (number 22, realsteel_mods_pack.cpp) has to be last, but the
+// official add-ons 23-26 come after it (issue 8: the mod robots were gone with
+// those installed). Its number cannot change, saves refer to it, so only that
+// sort sees a higher one.
+extern "C" REX_FUNC(sub_821BAB70) {
+  const uint32_t caller = static_cast<uint32_t>(ctx.lr);
+  __imp__sub_821BAB70(ctx, base);
+  if ((caller == 0x821160E8u || caller == 0x821160F8u) && ctx.r3.u32 == 0x16u) ctx.r3.u64 = 0x7FFF;
+}
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX

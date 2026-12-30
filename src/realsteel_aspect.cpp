@@ -20,6 +20,9 @@
 #include <rex/logging.h>
 #include "generated/default_final/realsteel_init.h"
 
+REXCVAR_DEFINE_DOUBLE(realsteel_cull_margin, 1.25, "Real Steel",
+                      "How far past the edges of the picture the game still draws things "
+                      "(1 = to the edge exactly: spectators can vanish while part of them shows)");
 REXCVAR_DEFINE_BOOL(realsteel_cull_whole_picture, true, "Real Steel",
                     "Picture shapes other than 16:9: cull to the whole picture, not the "
                     "game's 16:9 view (off shows the pop-in in the extra strips)");
@@ -28,17 +31,23 @@ extern "C" REX_FUNC(sub_82104688) {
   // The main camera (fov f1 vertical, near f2, far f3) for the renderer's
   // own effects (ambient occlusion). One caller, the game's camera setup.
   realsteel::native_present::NoteCamera(float(ctx.f1.f64), float(ctx.f2.f64), float(ctx.f3.f64));
-  const float aspect = realsteel::native_present::CurrentPictureAspect();
-  if (aspect > 0.0f && REXCVAR_GET(realsteel_cull_whole_picture)) {
-    const double game = 16.0 / 9.0;
+  const double game = 16.0 / 9.0;
+  double aspect = realsteel::native_present::CurrentPictureAspect();
+  if (!(aspect > 0.0) || !REXCVAR_GET(realsteel_cull_whole_picture)) aspect = game;
+  // 2026-12-30: and some room around it. The game tests each spectator's fixed
+  // box, and an animated one can reach out of it, so they vanished while still
+  // partly in the picture.
+  const double margin = std::clamp(double(REXCVAR_GET(realsteel_cull_margin)), 1.0, 2.0);
+  {
     const double half = ctx.f1.f64 * 0.5;
     double wanted = half;
     if (aspect < game) {
       // Taller: the vertical extent grows by game / aspect.
-      wanted = std::atan(std::tan(half) * game / aspect);
+      wanted = std::atan(std::tan(half) * margin * game / aspect);
     } else {
       // Wider: the horizontal one grows by aspect / game.
-      wanted = std::atan(std::tan(std::min(half * game, 1.5)) * aspect / game) / game;
+      wanted = std::max(std::atan(std::tan(std::min(half * game, 1.5)) * margin * aspect / game) / game,
+                        std::atan(std::tan(half) * margin));
     }
     wanted = std::min(wanted, 1.45 / game);  // keep both angles well below 90 degrees
     ctx.f1.f64 = std::max(half, wanted) * 2.0;
