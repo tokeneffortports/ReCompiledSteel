@@ -594,7 +594,8 @@ std::pair<Bytes, Bytes> build_textures(const Character& fighter, const Character
   };
   const Bytes colour = dxt5_from(need("color"), need("normal"), gloss_map);
   const Bytes normal = dxt5_remap_alpha(dds_drop_top(need("normal"), 1), gloss_map);
-  // glow: the fighter's glow mask (any colour) -> the red channel the game reads
+  // glow: the mask holds separate lights, one per channel. Red is the lights that are always on (eyes, turbine, strips);
+  // green is a second light their own game switches by itself, so it must not be baked in as lit. Only red is carried over.
   const Image g = dds_decode(need("glowmask"));
   const Bytes& base_glow = base_tex(base_a, "glowmask");
   const DdsInfo gi = dds_info(base_glow);
@@ -607,7 +608,7 @@ std::pair<Bytes, Bytes> build_textures(const Character& fighter, const Character
       for (int dy = 0; dy < fy; ++dy)
         for (int dx = 0; dx < fx; ++dx) {
           const uint8_t* p = g.at(x * fx + dx, y * fy + dy);
-          sum += std::max({p[0], p[1], p[2]});
+          sum += p[0];
         }
       red[size_t(y) * gi.w + x] = sum / (fx * fy);
     }

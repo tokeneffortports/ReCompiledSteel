@@ -51,7 +51,16 @@ struct FrameHash {
   uint64_t hash;
 };
 std::unordered_map<uint32_t, FrameHash> g_frame_hash;  // phys -> this frame's hash
-std::unordered_map<uint32_t, FrameHash> g_sample_hash; // live path: phys -> (frame+1, stamp)
+// Live path: what is known of the texture at an address (see LiveHash).
+constexpr uint32_t kHashParts = 32;
+struct LiveTexture {
+  uint64_t frame = 0;    // frame + 1 of the last check, 0 = never
+  uint64_t bytes = 0;    // size the parts were taken at
+  uint64_t samples = 0;  // the quick check
+  uint64_t hash = 0;     // names the content: all parts together
+  uint64_t parts[kHashParts] = {};
+};
+std::unordered_map<uint32_t, LiveTexture> g_live;
 std::atomic<bool> g_disk_armed{false};
 struct FetchWords {
   uint32_t w[6];
@@ -162,11 +171,7 @@ uint64_t TextureDataBytes(const uint32_t fetch[6], uint32_t phys, bool log) {
 // without the full dumper the hash was 0 — a texture streamed into a reused
 // address kept its first content. Size plus 256 samples spread over the
 // data is enough to notice a change and cheap enough for every bind.
-uint64_t SampledHash(const uint8_t* base, const uint32_t fetch[6],
-                     uint32_t phys) {
-  const uint64_t bytes = TextureDataBytes(fetch, phys, /*log=*/false);
-  if (bytes == 0) return 0;
-  const uint8_t* p = base + PhysToGuestVa(phys);
+uint64_t SampledHash(const uint8_t* p, uint64_t bytes) {
   uint64_t h = 1469598103934665603ull ^ bytes;
   const uint64_t step = bytes < 256 * 8 ? 8 : bytes / 256;
   for (uint64_t off = 0; off + 8 <= bytes; off += step) {
@@ -175,6 +180,59 @@ uint64_t SampledHash(const uint8_t* base, const uint32_t fetch[6],
     h = (h ^ v) * 1099511628211ull;
   }
   return h;
+}
+
+// Every byte of one of the kHashParts equal parts of a texture.
+uint64_t PartHash(const uint8_t* p, uint64_t bytes, uint32_t part) {
+  const uint64_t begin = bytes * part / kHashParts & ~31ull;
+  const uint64_t end = part + 1 == kHashParts ? bytes : bytes * (part + 1) / kHashParts & ~31ull;
+  uint64_t h[4] = {0x9E3779B97F4A7C15ull, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull};
+  auto mix = [](uint64_t a, uint64_t v) {
+    a ^= v;
+    return ((a << 29) | (a >> 35)) * 0x9FB21C651E98DF25ull;
+  };
+  uint64_t off = begin;
+  for (; off + 32 <= end; off += 32) {
+    uint64_t v[4];
+    std::memcpy(v, p + off, 32);
+    for (int i = 0; i < 4; ++i) h[i] = mix(h[i], v[i]);
+  }
+  for (; off < end; ++off) h[0] = mix(h[0], p[off]);
+  return mix(mix(mix(h[0], h[1]), h[2]), h[3]);
+}
+
+// The name of the content at an address, checked once per texture per frame.
+// The samples alone are not enough (2026-12-30): two mostly black glow maps
+// agree at all 256 points, so a robot loaded where another one had been kept
+// the other's glow. All bytes are read when a texture is new here or was not
+// drawn in the last frames, and whenever the samples change; while it stays
+// in use, one of its parts is read again each frame, so a change the samples
+// miss shows for half a second at most.
+uint64_t LiveHash(LiveTexture& t, const uint8_t* base, const uint32_t fetch[6], uint32_t phys, uint64_t frame) {
+  const uint64_t now = frame + 1;  // +1: frame 0 must not match a fresh entry
+  if (t.frame == now) return t.hash;
+  const bool in_use = t.frame != 0 && now > t.frame && now - t.frame <= 2;
+  t.frame = now;
+  const uint64_t bytes = TextureDataBytes(fetch, phys, /*log=*/false);
+  if (bytes == 0) {
+    t.bytes = 0;
+    return t.hash = 0;
+  }
+  const uint8_t* p = base + PhysToGuestVa(phys);
+  const uint64_t samples = SampledHash(p, bytes);
+  if (in_use && bytes == t.bytes && samples == t.samples) {
+    const uint32_t part = uint32_t((now + (phys >> 12)) % kHashParts);  // spread over the frames
+    if (PartHash(p, bytes, part) == t.parts[part]) return t.hash;
+  }
+  t.bytes = bytes;
+  t.samples = samples;
+  uint64_t h = 1469598103934665603ull ^ bytes;
+  for (uint32_t i = 0; i < kHashParts; ++i) {
+    t.parts[i] = PartHash(p, bytes, i);
+    h = (h ^ t.parts[i]) * 0x9FB21C651E98DF25ull;
+    h ^= h >> 32;
+  }
+  return t.hash = h;
 }
 
 uint64_t DumpTexture(uint8_t* base, const uint32_t fetch[6], uint32_t phys,
@@ -335,16 +393,11 @@ void CaptureBoundTextures(uint8_t* base, uint32_t device,
       if (out_hash != nullptr && disk_armed) out_hash[s] = h;
     }
     if (out_hash != nullptr && armed && !disk_armed) {
-      // Once per texture per frame: the stamp costs 256 strided reads, and
+      // Once per texture per frame: a check costs 256 strided reads, and
       // a fight binds ~20 slots x 500 draws (2026-09-15: 44 ms of draw
       // hooks per frame, the whole performance problem).
       std::lock_guard<std::mutex> lock(g_mutex);
-      FrameHash& fh = g_sample_hash[phys];
-      if (fh.frame != frame + 1) {
-        fh.frame = frame + 1;  // +1: frame 0 must not match a fresh entry
-        fh.hash = SampledHash(base, fetch, phys);
-      }
-      out_hash[s] = fh.hash;
+      out_hash[s] = LiveHash(g_live[phys], base, fetch, phys, frame);
     }
     if (want_hash) memo.hash = out_hash[s];
   }

@@ -68,7 +68,7 @@ Image render(const std::vector<RenderMesh>& meshes, const Image& texture, const 
           if (glow) {
             const int gx = std::clamp(int(frac(u) * glow->w), 0, glow->w - 1), gy = std::clamp(int(frac(v) * glow->h), 0, glow->h - 1);
             const uint8_t* g = glow->at(gx, gy);
-            gv = std::max({g[0], g[1], g[2]}) / 255.0;
+            gv = g[0] / 255.0;   // red: the lights that are always on (see build_textures)
           }
           for (int k = 0; k < 3; ++k) {
             col[k] = tp[k] / 255.0 * shade * gain + 0.25 * rim * rimc[k];
