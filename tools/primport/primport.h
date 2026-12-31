@@ -21,6 +21,7 @@ using Progress = std::function<void(double fraction, const std::string& what)>;
 struct Found {
   std::string game;                          // display name of the game found ("" = none)
   std::vector<std::string> fighters;         // names of the fighters that can be imported
+  std::vector<std::string> arenas;           // and of the places to fight in
 };
 
 // What a folder (searched recursively for Xbox 360 packages, or an extracted

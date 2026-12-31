@@ -1,5 +1,9 @@
 // realsteel - mod arenas made from their source files. See the header.
+#include "realsteel_achievements.h"
+#include "realsteel_mods_leagues.h"
 #include "realsteel_mods_arena.h"
+#include "realsteel_mods_ids.h"
+#include "realsteel_mods_list.h"
 
 #include <algorithm>
 #include <array>
@@ -1220,7 +1224,8 @@ struct Arena {
   fs::path folder, base;
   Settings settings;
   std::string name, key;
-  int stage = 0;
+  int place = -1;   // the file it goes to
+  int stage = 0;    // the same once it is made
 };
 
 std::string Stamp(const fs::path& f) {
@@ -1249,6 +1254,7 @@ std::vector<Arena> FindArenas(const std::vector<fs::path>& places) {
         if (e.is_directory() && Utf8(e.path().filename())[0] != '.' && fs::is_regular_file(e.path() / "arena.txt")) here.push_back(e.path());
     std::sort(here.begin(), here.end());
     for (const fs::path& folder : here) {
+      if (ModOff(folder)) continue;
       // the first of a name counts: a player's own copy before the bundled one
       if (!seen.insert(Lower(Utf8(folder.filename()))).second) continue;
       Arena a;
@@ -1382,13 +1388,41 @@ void InstallFound(rex::PathConfig& paths, const std::vector<fs::path>& places) {
       AddNotice(a.name + " not loaded: " + e.what());
     }
   }
-  // an arena made before keeps its file
-  for (Arena& a : ready) {
-    const auto it = before.find(a.key);
-    const int stage = it == before.end() ? 0 : std::atoi(it->second.c_str());
-    if (arenas::IsModStage(uint32_t(stage)) && taken.count(stage) == 0 && fs::is_regular_file(file_of(stage))) {
-      a.stage = stage;
-      taken.insert(stage);
+  // Its place 1..9: "id = N", else from its name. It is written down, and an
+  // arena made before that is still in its place keeps its file.
+  {
+    const fs::path file = user / "arenas_registry.txt";
+    IdBook book = ReadIds(file);
+    const IdBook written = book;
+    std::vector<IdItem> items;
+    for (const Arena& a : ready) {
+      IdItem item;
+      item.key = Lower(Utf8(a.folder.filename()));
+      item.folder = Utf8(a.folder.filename());
+      const int n = std::atoi(Get(a.settings.top, "id").c_str());
+      if (n >= 1 && n <= arenas::kLastStage - arenas::kFirstStage + 1) item.claim = arenas::kFirstStage + n - 1;
+      const auto it = before.find(a.key);   // from before ids were written down
+      const int had = it == before.end() ? 0 : std::atoi(it->second.c_str());
+      if (book.count(item.key) == 0 && arenas::IsModStage(uint32_t(had)) &&
+          std::none_of(book.begin(), book.end(), [&](const auto& e) { return e.second == had; }))
+        book[item.key] = had;
+      item.start = uint32_t(std::strtoul(Hash(item.key).substr(8).c_str(), nullptr, 16));
+      items.push_back(std::move(item));
+    }
+    // nine places only: arenas that are gone or off keep none
+    for (auto it = book.begin(); it != book.end();)
+      it = std::none_of(items.begin(), items.end(), [&](const IdItem& i) { return i.key == it->first; }) ? book.erase(it) : std::next(it);
+    AssignIds(book, items, arenas::kFirstStage, arenas::kLastStage);
+    if (book != written) WriteIds(file, book);
+    for (size_t i = 0; i < ready.size(); ++i) {
+      ready[i].place = items[i].id;
+      SetModNumber(items[i].folder, items[i].id < 0 ? -1 : items[i].id - arenas::kFirstStage + 1, items[i].clash);
+      const auto it = before.find(ready[i].key);
+      const int had = it == before.end() ? 0 : std::atoi(it->second.c_str());
+      if (had == items[i].id && had > 0 && fs::is_regular_file(file_of(had))) {
+        ready[i].stage = had;
+        taken.insert(had);
+      }
     }
   }
   std::vector<Arena> made;
@@ -1400,9 +1434,8 @@ void InstallFound(rex::PathConfig& paths, const std::vector<fs::path>& places) {
         AddNotice(a.name + " not loaded: " + it->second.substr(2));
         continue;
       }
-      int stage = arenas::kFirstStage;
-      while (taken.count(stage) != 0) ++stage;
-      if (stage > arenas::kLastStage) {
+      const int stage = a.place;
+      if (stage < 0) {
         AddNotice(a.name + " not loaded: the game has room for " + std::to_string(arenas::kLastStage - arenas::kFirstStage + 1) + " extra arenas");
         continue;
       }
@@ -1463,6 +1496,8 @@ void InstallFound(rex::PathConfig& paths, const std::vector<fs::path>& places) {
   std::vector<int> stages;
   for (const Arena& a : made) {
     stages.push_back(a.stage);
+    achievements::NameArena(a.stage, a.name);
+    LeagueArenaIs(a.name, a.stage);
     REXLOG_INFO("[mods] arena {} is stage {}", a.name, a.stage);
   }
   if (!made.empty()) paths.update_data_root = root;

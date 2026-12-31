@@ -363,3 +363,82 @@ memcpy = 0x822297D0
 [[midasm_hook]]
 address = 0x82250670
 name = "RealSteelSwapHook"
+
+# --- Room for more than 100 tech moves (src/realsteel_mods_moves.cpp) ---
+# With move mods there can be more tech moves than the game's lists have rows.
+# Two of its four lists are temporary memory (1200 bytes, or 75 blocks of 16):
+# more is asked for. The TECH MOVES page keeps 100 rows inside itself: its code
+# gets the rows from the last one on from a list of our own, by way of the last.
+[[midasm_hook]]
+address = 0x8208FC20
+name = "RealSteelMoveListBytes"
+registers = ["r3"]
+after_instruction = true
+[[midasm_hook]]
+address = 0x8208FC2C
+name = "RealSteelMoveListBlocks"
+registers = ["r3"]
+after_instruction = true
+[[midasm_hook]]
+address = 0x8208FEF8
+name = "RealSteelMoveListBytes"
+registers = ["r3"]
+after_instruction = true
+[[midasm_hook]]
+address = 0x8208FF04
+name = "RealSteelMoveListBlocks"
+registers = ["r3"]
+after_instruction = true
+[[midasm_hook]]
+address = 0x822204AC
+name = "RealSteelMoveRow"
+registers = ["r11", "r31"]
+[[midasm_hook]]
+address = 0x822205B4
+name = "RealSteelMoveRow"
+registers = ["r11", "r10"]
+[[midasm_hook]]
+address = 0x82220FB8
+name = "RealSteelMoveRow"
+registers = ["r11", "r30"]
+[[midasm_hook]]
+address = 0x822210E4
+name = "RealSteelMoveRow"
+registers = ["r11", "r10"]
+[[midasm_hook]]
+address = 0x82221214
+name = "RealSteelMoveRow"
+registers = ["r11", "r31"]
+[[midasm_hook]]
+address = 0x82220C94
+name = "RealSteelMoveRow"
+registers = ["r11", "r31"]
+[[midasm_hook]]
+address = 0x8222162C
+name = "RealSteelMoveRow"
+registers = ["r11", "r31"]
+[[midasm_hook]]
+address = 0x82220880
+name = "RealSteelMoveRow"
+registers = ["r11", "r31"]
+[[midasm_hook]]
+address = 0x82221538
+name = "RealSteelMoveRowAt"
+registers = ["r11", "r28", "r31"]
+
+# Fighters beyond the game's own list of 225 (realsteel_robots.cpp)
+[[midasm_hook]]
+address = 0x823C1668
+name = "RealSteelRobotKnown"
+registers = ["r5", "cr6"]
+after_instruction = true
+[[midasm_hook]]
+address = 0x823C1FF0
+name = "RealSteelRobotKnown"
+registers = ["r30", "cr6"]
+after_instruction = true
+[[midasm_hook]]
+address = 0x823C20A8
+name = "RealSteelRobotKnown"
+registers = ["r29", "cr6"]
+after_instruction = true

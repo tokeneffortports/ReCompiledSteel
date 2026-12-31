@@ -79,12 +79,12 @@ JNIEXPORT jstring JNICALL Java_com_recompiledsteel_app_Installer_install(JNIEnv*
 }
 
 // Optional: fighters of another Yuke's Xbox 360 game (tools/primport). What a
-// folder offers: "game=<name or empty>\nfighters=<name>|<name>...\n".
+// folder offers: "game=<name or empty>\nfighters=<name>|<name>...\narena=<name or empty>\n".
 JNIEXPORT jstring JNICALL Java_com_recompiledsteel_app_Installer_scanFighters(JNIEnv* env, jclass, jstring folder) {
   const rs::primport::Found found = rs::primport::Scan(ToString(env, folder));
   std::string out = "game=" + found.game + "\nfighters=";
   for (size_t i = 0; i < found.fighters.size(); ++i) out += (i ? "|" : "") + found.fighters[i];
-  out += "\n";
+  out += "\narena=" + (found.arenas.empty() ? std::string() : found.arenas[0]) + "\n";
   return env->NewStringUTF(out.c_str());
 }
 

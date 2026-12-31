@@ -227,7 +227,17 @@ set(REALSTEEL_SOURCES
     src/realsteel_mods.cpp
     src/realsteel_mods_pack.cpp
     src/realsteel_mods_build.cpp
+    src/realsteel_mods_portrait.cpp
+    src/realsteel_mods_leagues.cpp
+    tools/primport/primport_core.cpp
+    tools/primport/primport_model.cpp
+    tools/primport/primport_icons.cpp
     src/realsteel_mods_arena.cpp
+    src/realsteel_mods_moves.cpp
+    src/realsteel_mods_list.cpp
+    src/realsteel_mods_ids.cpp
+    src/realsteel_move_sound.cpp
+    src/realsteel_achievements.cpp
     src/realsteel_netplay.cpp
     src/realsteel_online.cpp
     src/realsteel_overlay.cpp

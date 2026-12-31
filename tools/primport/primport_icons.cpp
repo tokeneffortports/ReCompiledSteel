@@ -22,6 +22,8 @@ Image render(const std::vector<RenderMesh>& meshes, const Image& texture, const 
   std::vector<float> colour(size_t(W) * H * 3, 0.0f), alpha(size_t(W) * H, 0.0f), zbuf(size_t(W) * H, 1e30f);
   const Vec3 light = normalized({-0.55, -0.6, -0.6}), fill = normalized({0.7, -0.2, -0.4});
   for (const RenderMesh& m : meshes) {
+    const Image& tex = m.texture ? *m.texture : texture;
+    const Image* glw = m.texture ? m.glow : glow;
     const size_t nv = m.pos.size();
     std::vector<double> sx(nv), sy(nv), sz(nv);
     std::vector<Vec3> n(nv);
@@ -53,26 +55,27 @@ Image render(const std::vector<RenderMesh>& meshes, const Image& texture, const 
           zbuf[pi] = float(z);
           const double u = w0 * m.uv[a][0] + w1 * m.uv[b][0] + w2 * m.uv[c][0];
           const double v = w0 * m.uv[a][1] + w1 * m.uv[b][1] + w2 * m.uv[c][1];
-          const int tx = std::clamp(int(frac(u) * texture.w), 0, texture.w - 1);
-          const int ty = std::clamp(int(frac(v) * texture.h), 0, texture.h - 1);
+          const int tx = std::clamp(int(frac(u) * tex.w), 0, tex.w - 1);
+          const int ty = std::clamp(int(frac(v) * tex.h), 0, tex.h - 1);
           Vec3 nn = n[a] * w0 + n[b] * w1 + n[c] * w2;
           nn = nn * (1.0 / std::max(norm(nn), 1e-9));
           if (nn[2] > 0) nn = nn * -1.0;      // face the camera
           const double lam = std::clamp(-dot(nn, light), 0.0, 1.0), fl = std::clamp(-dot(nn, fill), 0.0, 1.0);
           const double rim = std::pow(std::clamp(1 - std::abs(nn[2]), 0.0, 1.0), 3);
-          const uint8_t* tp = texture.at(tx, ty);
+          const uint8_t* tp = tex.at(tx, ty);
           const double shade = 0.38 + 1.15 * lam + 0.35 * fl;
           double col[3];
           const double rimc[3] = {0.6, 0.85, 1.0}, glowc[3] = {0.45, 0.9, 1.0};
           double gv = 0;
-          if (glow) {
-            const int gx = std::clamp(int(frac(u) * glow->w), 0, glow->w - 1), gy = std::clamp(int(frac(v) * glow->h), 0, glow->h - 1);
-            const uint8_t* g = glow->at(gx, gy);
+          if (glw) {
+            const int gx = std::clamp(int(frac(u) * glw->w), 0, glw->w - 1), gy = std::clamp(int(frac(v) * glw->h), 0, glw->h - 1);
+            const uint8_t* g = glw->at(gx, gy);
             gv = g[0] / 255.0;   // red: the lights that are always on (see build_textures)
           }
           for (int k = 0; k < 3; ++k) {
             col[k] = tp[k] / 255.0 * shade * gain + 0.25 * rim * rimc[k];
-            if (glow) col[k] += gv * glowc[k] * 1.6;     // the glow mask is zones; tinted cyan
+            if (m.texture) col[k] = col[k] * (1 - gv) + gv * (0.2 + 0.8 * m.lights[k]);
+            else if (glw) col[k] += gv * glowc[k] * 1.6;     // the glow mask is zones; tinted cyan
             colour[pi * 3 + k] = float(std::clamp(col[k], 0.0, 1.0));
           }
           alpha[pi] = 1.0f;
@@ -140,11 +143,46 @@ Frame frame_parts(const Archive& arc, const std::string& size) {
         const double med = n % 2 ? vals[n / 2] : (vals[n / 2 - 1] + vals[n / 2]) / 2.0;
         f.frame.at(x, y)[c] = uint8_t(med);
       }
-      if (spread >= 24 && f.frame.at(x, y)[3] > 0) {
-        f.window[size_t(y) * w + x] = 1;
-        f.x0 = std::min(f.x0, x), f.y0 = std::min(f.y0, y), f.x1 = std::max(f.x1, x + 1), f.y1 = std::max(f.y1, y + 1);
-      }
+      // where the stock icons differ, or show their (strongly coloured)
+      // background; the frame itself is grey
+      const uint8_t* m = f.frame.at(x, y);
+      const bool coloured = std::max({m[0], m[1], m[2]}) - std::min({m[0], m[1], m[2]}) >= 36;
+      if ((spread >= 24 || coloured) && m[3] > 200) f.window[size_t(y) * w + x] = 1;
     }
+  // Only what hangs together with the middle, seen through a 3 x 3 hole: the
+  // frame's rim has some differing pixels too.
+  std::vector<uint8_t> open(f.window.size(), 0), reach(f.window.size(), 0);
+  for (int y = 1; y + 1 < h; ++y)
+    for (int x = 1; x + 1 < w; ++x) {
+      int n = 0;
+      for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) n += f.window[size_t(y + dy) * w + x + dx];
+      open[size_t(y) * w + x] = n >= 8;
+    }
+  int sx = -1, sy = -1, best = 1 << 30;
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x)
+      if (const int d = std::abs(x - w / 2) + std::abs(y - h / 2); open[size_t(y) * w + x] && d < best) best = d, sx = x, sy = y;
+  if (sx < 0) throw Error("no portrait window in the stock icons");
+  std::vector<std::pair<int, int>> todo{{sx, sy}};
+  reach[size_t(sy) * w + sx] = 1;
+  while (!todo.empty()) {
+    const auto [x, y] = todo.back();
+    todo.pop_back();
+    for (const auto& [nx, ny] : {std::pair{x + 1, y}, {x - 1, y}, {x, y + 1}, {x, y - 1}})
+      if (nx >= 0 && ny >= 0 && nx < w && ny < h && open[size_t(ny) * w + nx] && !reach[size_t(ny) * w + nx])
+        reach[size_t(ny) * w + nx] = 1, todo.push_back({nx, ny});
+  }
+  f.window.assign(f.window.size(), 0);
+  for (int y = 1; y + 1 < h; ++y)
+    for (int x = 1; x + 1 < w; ++x)
+      if (reach[size_t(y) * w + x])
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) f.window[size_t(y + dy) * w + x + dx] = 1;
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x)
+      if (f.window[size_t(y) * w + x])
+        f.x0 = std::min(f.x0, x), f.y0 = std::min(f.y0, y), f.x1 = std::max(f.x1, x + 1), f.y1 = std::max(f.y1, y + 1);
   if (f.x1 <= f.x0) throw Error("no portrait window in the stock icons");
   return f;
 }
@@ -171,6 +209,21 @@ Image compose(const Frame& f, const double bg[3], const Image& portrait) {
 
 }  // namespace
 
+std::map<std::string, Bytes> frame_icons(const Archive& stock, const std::function<Image(int w, int h)>& portrait) {
+  std::map<std::string, Bytes> out;
+  std::map<std::pair<int, int>, Image> cache;
+  for (int s = 0; s < 3; ++s) {
+    const Frame f = frame_parts(stock, kSizes[s]);
+    const int w = f.x1 - f.x0, h = f.y1 - f.y0;
+    auto it = cache.find({w, h});
+    if (it == cache.end()) it = cache.emplace(std::pair<int, int>{w, h}, portrait(w, h)).first;
+    Bytes tmpl;
+    if (!stock.find(std::string("/MENU/SSFD/") + kSizes[s] + "/0064", &tmpl)) throw Error("the game's DLC_HD.pac has no Atom icon");
+    out[kSizes[s]] = encode_dxt5(compose(f, kBackground[s], it->second), tmpl);
+  }
+  return out;
+}
+
 std::map<std::string, Bytes> make_icons(const Archive& stock, const Posed& fighter) {
   const std::vector<MeshData> md = fighter.meshes(true);
   std::vector<RenderMesh> meshes;
@@ -193,23 +246,10 @@ std::map<std::string, Bytes> make_icons(const Archive& stock, const Posed& fight
   std::sort(xs.begin(), xs.end());
   const size_t n = xs.size();
   const double cx = n % 2 ? xs[n / 2] : (xs[n / 2 - 1] + xs[n / 2]) / 2;
-  std::map<std::string, Bytes> out;
-  std::map<std::pair<int, int>, Image> cache;
-  for (int s = 0; s < 3; ++s) {
-    const Frame f = frame_parts(stock, kSizes[s]);
-    const int w = f.x1 - f.x0, h = f.y1 - f.y0;
-    auto it = cache.find({w, h});
-    if (it == cache.end()) {
-      const double half_w = 15.0 * k, half_h = half_w * h / w;
-      it = cache.emplace(std::pair<int, int>{w, h},
-                         render(meshes, texture, has_glow ? &glow : nullptr, {cx, top + half_h, 0.0}, half_w, half_h, w, h, 0.35, -0.12, 3, 2.6))
-               .first;
-    }
-    Bytes tmpl;
-    if (!stock.find(std::string("/MENU/SSFD/") + kSizes[s] + "/0064", &tmpl)) throw Error("the game's DLC_HD.pac has no Atom icon");
-    out[kSizes[s]] = encode_dxt5(compose(f, kBackground[s], it->second), tmpl);
-  }
-  return out;
+  return frame_icons(stock, [&](int w, int h) {
+    const double half_w = 15.0 * k, half_h = half_w * h / w;
+    return render(meshes, texture, has_glow ? &glow : nullptr, {cx, top + half_h, 0.0}, half_w, half_h, w, h, 0.35, -0.12, 3, 2.6);
+  });
 }
 
 }  // namespace rs::primport

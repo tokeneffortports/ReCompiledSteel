@@ -835,6 +835,11 @@ void SetModsSignature(const std::string& signature) {
   g_mods_signature = signature;
 }
 
+void AddModsSignature(const std::string& lines) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_mods_signature += lines;
+}
+
 std::string OnlineName() { return PlayerName(); }
 
 bool InMatch() {

@@ -8,6 +8,7 @@
 // table is not changed. The versus screen has room for five entries, so there
 // the arenas take turns in the ones behind the game's own.
 #include "realsteel_arenas.h"
+#include "realsteel_mods_leagues.h"
 
 #include <algorithm>
 #include <atomic>
@@ -90,6 +91,11 @@ uint32_t ChosenStageAt(const PPCContext& ctx, uint8_t* base) {
   PPCContext call = ctx;
   __imp__sub_82112770(call, base);
   return call.r3.u32 != 0 ? call.r3.u32 + kChosenStage : 0;
+}
+
+int CurrentStage(PPCContext& ctx, uint8_t* base) {
+  const uint32_t at = ChosenStageAt(ctx, base);
+  return at == 0 ? -1 : int(REX_LOAD_U32(at));
 }
 
 }  // namespace realsteel::arenas
@@ -265,4 +271,23 @@ extern "C" REX_FUNC(sub_8212E0B0) {
     call.r4.u64 = 0;
     __imp__sub_821F3360(call, base);
   }
+}
+
+// Single player in a mod's league with a mod's arena: the versus screen only
+// takes stages it knows, so the match gets its arena when it is loaded.
+static void LeagueArenaNow(uint8_t* base) {
+  constexpr uint32_t kMatch = 0x824B0268, kStage = kMatch + 64, kWhat = kMatch + 688, kSaves = 0x824B061C;
+  if (REX_LOAD_U32(kWhat) != 12 || REX_LOAD_U32(kSaves) == 0) return;
+  const int arena = realsteel::mods::LeagueArena(int(REX_LOAD_U32(REX_LOAD_U32(kSaves) + 28 + 4)));
+  if (arena != 0) REX_STORE_U32(kStage, uint32_t(arena));
+}
+extern "C" REX_FUNC(__imp__sub_821061F0);
+extern "C" REX_FUNC(sub_821061F0) {
+  LeagueArenaNow(base);
+  __imp__sub_821061F0(ctx, base);
+}
+extern "C" REX_FUNC(__imp__sub_820F6748);
+extern "C" REX_FUNC(sub_820F6748) {
+  LeagueArenaNow(base);
+  __imp__sub_820F6748(ctx, base);
 }

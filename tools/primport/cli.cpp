@@ -15,6 +15,7 @@ int main(int argc, char** argv) {
     }
     std::printf("%s:", found.game.c_str());
     for (const auto& f : found.fighters) std::printf(" [%s]", f.c_str());
+    for (const auto& a : found.arenas) std::printf(" [arena %s]", a.c_str());
     std::printf("\n");
     return 0;
   }

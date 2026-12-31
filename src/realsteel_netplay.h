@@ -38,6 +38,8 @@ std::string ModsNotice();
 // Names of the installed mod robots; players with different sets are told
 // apart in the lobby by a hash of it.
 void SetModsSignature(const std::string& signature);
+// More lines for it (the mod moves).
+void AddModsSignature(const std::string& lines);
 // The name shown to other players.
 std::string OnlineName();
 // True while game traffic goes to another player (an online match or its

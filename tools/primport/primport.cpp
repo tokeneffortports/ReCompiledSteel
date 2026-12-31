@@ -8,6 +8,7 @@
 #include <set>
 
 #include "../setup/stfs.h"
+#include "primport_arena.h"
 #include "primport_icons.h"
 #include "primport_motion.h"
 
@@ -87,7 +88,7 @@ const Move kMoves[] = {
 const std::pair<int, int> kStanceSubs[] = {{0, 0}, {10, 0}};   // stance sub -> the fighter's act (its fighting stance)
 
 const char* const kWanted[] = {"pac/ch/chEtc.pac", "pac/misc.pac", "pac/ch/ch100.pac", "pac/ch/ch102.pac",
-                               "pac/ch/ch103.pac", "pac/ch/ch50.pac", "pac/ch/ch51.pac"};
+                               "pac/ch/ch103.pac", "pac/ch/ch50.pac", "pac/ch/ch51.pac", kArenaPack};
 
 std::string pack_key(const std::string& path) {
   const fs::path p(path);
@@ -169,6 +170,8 @@ Sources collect(const fs::path& from, const Log& log) {
     const fs::path root = f.parent_path().parent_path().parent_path();
     if (!s.has("chEtc") && fs::is_regular_file(root / "pac" / "ch" / "chEtc.pac")) s.files["chEtc"] = read_file(root / "pac" / "ch" / "chEtc.pac");
     if (!s.has("misc") && fs::is_regular_file(root / "pac" / "misc.pac")) s.files["misc"] = read_file(root / "pac" / "misc.pac");
+    const std::string arena = pack_key(kArenaPack);
+    if (!s.has(arena) && fs::is_regular_file(root / kArenaPack)) s.files[arena] = read_file(root / kArenaPack);
   }
   return s;
 }
@@ -277,6 +280,8 @@ Found Scan(const fs::path& from) {
       double scale;
       if (s.has(f.pack) && fighter_record(chetc, f.record, &name, &scale)) out.fighters.push_back(name);
     }
+    const std::string arena = pack_key(kArenaPack);
+    if (s.has(arena) && arena_fits(s.files.at(arena))) out.arenas.push_back(kArenaName);
   } catch (const std::exception&) {
     out = Found{};
   }
@@ -331,7 +336,7 @@ bool Import(const fs::path& from, const fs::path& rs_game_dir, const fs::path& o
       double scale = 1.0;
       if (!fighter_record(chetc, f.record, &name, &scale)) continue;
       const fs::path dir = out_dir / folder_name(name);
-      if (progress) progress(double(done) / todo.size(), "Importing " + name);
+      if (progress) progress(double(done) / (todo.size() + 1), "Importing " + name);
       say("importing " + name);
       const Prepared& p = prepare(f);
       // body
@@ -413,6 +418,18 @@ bool Import(const fs::path& from, const fs::path& rs_game_dir, const fs::path& o
       ++done;
     }
     if (!done) throw Error("no fighters could be imported");
+    const std::string arena = pack_key(kArenaPack);
+    if (s.has(arena) && arena_fits(s.files.at(arena))) {
+      if (progress) progress(double(done) / (todo.size() + 1), std::string("Importing the arena ") + kArenaName);
+      say(std::string("importing the arena ") + kArenaName);
+      try {   // the fighters stay whatever happens here
+        const fs::path dir = out_dir / folder_name(kArenaName);
+        make_arena(s.files.at(arena), dir);
+        say("  " + dir.string());
+      } catch (const std::exception& e) {
+        say(std::string("  left out: ") + e.what());
+      }
+    }
     if (progress) progress(1.0, "Done");
     return true;
   } catch (const std::exception& e) {

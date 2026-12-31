@@ -130,12 +130,23 @@ void SetSpinner(uint8_t* base, int page) {
   REX_STORE_U32(g_panel + kSpinSet, 1u);
 }
 
+// A page with fewer than six rows: the cursor goes round the ones it has.
+void SkipEmptyRows(uint8_t* base) {
+  const int row = int(REX_LOAD_U32(g_panel + kCursor));
+  if (row < 0 || row >= int(kRows) || !RowOf(g_page, row).label.empty()) return;
+  int last = int(kRows) - 1;
+  while (last > 0 && RowOf(g_page, last).label.empty()) --last;
+  // up from the first row arrives at the panel's last one
+  REX_STORE_U32(g_panel + kCursor, uint32_t(row == int(kRows) - 1 && g_spinner_row == 0 ? last : 0));
+}
+
 void SwitchPage(PPCContext& ctx, uint8_t* base, int page) {
   if (g_page == 0 && page != 0) std::memcpy(g_saved_options, base + g_panel + kOptions, kOptionsSize);
   g_page = page;
   ApplyTexts(page);
   if (page != 0) {
     FillRows(base, page);
+    if (RowOf(page, int(REX_LOAD_U32(g_panel + kCursor))).label.empty()) REX_STORE_U32(g_panel + kCursor, 0u);
     SetSpinner(base, page);
   } else {
     for (uint32_t r = 0; r < kRows; ++r) {
@@ -265,8 +276,10 @@ extern "C" REX_FUNC(sub_82168B00) {
   }
   // The spinner has moved by the time this runs (it also runs when the
   // cursor moves): a value that differs from the setting is a change.
+  SkipEmptyRows(base);
   const int row = int(REX_LOAD_U32(panel + kCursor));
   const uint32_t value = REX_LOAD_U32(panel + kSpinValue);
+  const std::string help = RowOf(g_page, row).help;
   if (row == g_spinner_row && !g_achievements_mode) {
     const native::RowView v = RowOf(g_page, row);
     if (v.count > 1 && value != v.index) native::Change(g_page, row, value);
@@ -277,6 +290,7 @@ extern "C" REX_FUNC(sub_82168B00) {
   std::memcpy(base + panel + kOptions, options, kOptionsSize);
   FillRows(base, g_page);
   ApplyTexts(g_page);  // a change can move other rows (HDR off: no peak)
+  if (RowOf(g_page, row).help != help) CallGuest(ctx, base, sub_821681D8, panel, 1);   // what the new value means
 }
 
 // Applying the options (volumes, brightness): nothing to apply on our pages.

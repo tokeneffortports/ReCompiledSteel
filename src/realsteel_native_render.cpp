@@ -1,4 +1,5 @@
 #include "realsteel_gpu.h"
+#include "realsteel_mods_moves.h"
 #include "realsteel_native_render.h"
 #include "realsteel_versus.h"
 #include "realsteel_keyboard.h"
@@ -1954,13 +1955,22 @@ static void ReadPad(PPCContext& ctx, uint8_t* base) {
     p[3] = uint8_t(frame);
     p[4] = uint8_t(buttons >> 8);
     p[5] = uint8_t(buttons);
+    const LiveAnalog a = LiveAnalogNow(frame, 1);
+    p[6] = a.lt;
+    p[7] = a.rt;
+    p[8] = uint8_t(uint16_t(a.lx) >> 8);
+    p[9] = uint8_t(uint16_t(a.lx));
+    p[10] = uint8_t(uint16_t(a.ly) >> 8);
+    p[11] = uint8_t(uint16_t(a.ly));
     static std::atomic<uint32_t> logs{0};
     if (buttons != 0 && logs.fetch_add(1) < 8) {
       REXLOG_INFO("[input-script] pad 1 buttons {:#06x} at frame {}", buttons, frame);
     }
     ctx.r3.u64 = 0;  // connected
+    realsteel::mods::PadSeen(buttons);
     return;
   }
+  if (user != 0 && state != 0 && ctx.r3.u32 == 0) realsteel::mods::PadSeen(uint16_t((base[state + 4] << 8) | base[state + 5]));
   if (user != 0 || state == 0) return;
   uint8_t* p = base + state;
   const std::vector<ScriptedInput>& script = InputScript();
@@ -1998,6 +2008,7 @@ static void ReadPad(PPCContext& ctx, uint8_t* base) {
     ctx.r3.u64 = 0;  // connected
     // Like a real pad: the settings / achievements pages see the buttons and
     // hide them from the game while open.
+    realsteel::mods::PadSeen(scripted);
     if (realsteel::overlay::OnGuestPad(scripted, 0, 0)) std::memset(p + 4, 0, 12);
     return;
   }
@@ -2037,6 +2048,7 @@ static void ReadPad(PPCContext& ctx, uint8_t* base) {
   const uint16_t buttons = uint16_t((p[4] << 8) | p[5]);
   const int16_t lx = int16_t((p[8] << 8) | p[9]);
   const int16_t ly = int16_t((p[10] << 8) | p[11]);
+  realsteel::mods::PadSeen(buttons);
   if (realsteel::overlay::OnGuestPad(buttons, lx, ly)) std::memset(p + 4, 0, 12);
 }
 

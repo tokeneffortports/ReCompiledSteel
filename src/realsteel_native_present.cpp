@@ -63,6 +63,8 @@ REXCVAR_DEFINE_INT32(realsteel_native_dump_every, 0, "Real Steel",
 REXCVAR_DEFINE_BOOL(realsteel_capture_full, false, "Real Steel",
                     "Development: test pictures (dump.trigger) and recordings at "
                     "the internal resolution, tone curve applied");
+REXCVAR_DEFINE_BOOL(realsteel_capture_window, false, "Real Steel",
+                    "Development: test pictures (dump.trigger) as the window shows them, overlay included");
 REXCVAR_DEFINE_STRING(realsteel_record_pipe, "", "Real Steel",
                       "Development: command that receives recorded frames "
                       "(raw RGBA on stdin; {w} {h} {out} are filled in)");
@@ -142,6 +144,8 @@ REXCVAR_DEFINE_DOUBLE(realsteel_ambient_occlusion, 0.0, "Real Steel",
                       "under the robots (0 = off, the original picture)")
     .range(0.0, 1.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(realsteel_reduce_flashes, false, "Real Steel",
+                    "Softer flashes in the effects of added moves");
 REXCVAR_DEFINE_BOOL(realsteel_texture_pack, false, "Real Steel",
                     "Use replacement textures from the texture_pack folder "
                     "(files named like the exported ones)");
@@ -151,6 +155,99 @@ REXCVAR_DEFINE_BOOL(realsteel_texture_export, false, "Real Steel",
 
 namespace realsteel::native_present {
 namespace {
+
+// Darken(): when it began (steady clock, ms), how deep and how long.
+std::atomic<int64_t> g_dark_from{0};
+std::atomic<uint32_t> g_dark_length{0};
+std::atomic<float> g_dark_depth{0.0f};
+
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// How much steeper the tone curve is right now: full depth for the first two
+// fifths, then back.
+float DarkenedBy() {
+  const uint32_t length = g_dark_length.load();
+  if (length == 0) return 1.0f;
+  const float t = float(NowMs() - g_dark_from.load()) / float(length);
+  if (t < 0.0f || t >= 1.0f) return 1.0f;
+  const float left = t < 0.4f ? 1.0f : (1.0f - t) / 0.6f;
+  return 1.0f + 6.0f * g_dark_depth.load() * left * left;
+}
+
+// Impact() and Closeup().
+struct ImpactState {
+  int64_t from = 0, closeup = 0;       // ms: the blow, the last Closeup()
+  uint32_t length = 0, colour = 0;
+  float strength = 0, x = 0.5f, y = 0.5f;
+  float face_x = 0.5f, face_y = 0.5f, wanted = 1.0f;
+  float zoom = 1.0f, centre_x = 0.5f, centre_y = 0.5f;   // as shown, render thread
+  int64_t last = 0;
+};
+std::mutex g_impact_mutex;
+std::atomic<bool> g_impact_wanted{false};
+ImpactState g_impact;
+
+float Ease(float from, float to, float x) {
+  x = std::clamp((x - from) / (to - from), 0.0f, 1.0f);
+  return x * x * (3.0f - 2.0f * x);
+}
+
+// Render thread, once a frame: the effect as it is now.
+rs::vk::ImpactFx ImpactNow() {
+  std::lock_guard<std::mutex> lock(g_impact_mutex);
+  ImpactState& s = g_impact;
+  rs::vk::ImpactFx fx;
+  fx.prepare = g_impact_wanted.load();
+  const int64_t now = NowMs();
+  const float t = float(now - s.from) * 0.001f, length = float(s.length) * 0.001f;
+  const bool blow = s.length != 0 && t < length;
+  // The close-up: in quickly, out at once when the blow lands.
+  const float wanted = now - s.closeup < 120 ? s.wanted : 1.0f;
+  if (wanted > 1.0f || s.zoom > 1.0f) {
+    const float step = 1.0f - std::exp(-float(std::clamp<int64_t>(now - s.last, 0, 100)) / (wanted > s.zoom ? 70.0f : 35.0f));
+    s.zoom += (wanted - s.zoom) * step;
+    if (wanted == 1.0f && s.zoom < 1.01f) s.zoom = 1.0f;
+    // the face in the middle, as far as the picture reaches
+    const float in = std::min(1.0f, (s.zoom - 1.0f) * 1.6f), edge = 0.5f / s.zoom;
+    s.centre_x = std::clamp(0.5f + (s.face_x - 0.5f) * in, edge, 1.0f - edge);
+    s.centre_y = std::clamp(0.5f + (s.face_y - 0.5f) * in, edge, 1.0f - edge);
+  }
+  s.last = now;
+  fx.on = blow || s.zoom > 1.0f;
+  if (!fx.on) return fx;
+  fx.zoom = s.zoom;
+  fx.centre[0] = s.centre_x;
+  fx.centre[1] = s.centre_y;
+  fx.face[0] = s.face_x;
+  fx.face[1] = s.face_y;
+  fx.eyes = std::min(1.0f, s.zoom - 1.0f);
+  fx.gloom = 0.55f * fx.eyes;
+  if (!blow) return fx;
+  const bool calm = REXCVAR_GET(realsteel_reduce_flashes);
+  fx.at[0] = s.x;
+  fx.at[1] = s.y;
+  fx.time = t;
+  for (int i = 0; i < 3; ++i) fx.colour[i] = float(s.colour >> (16 - 8 * i) & 0xFF) / 255.0f;
+  // The drawings: black on white, white on black, black on the colour. One
+  // sequence a blow, well below three flashes a second.
+  if (calm) {
+    fx.style = 1.0f;
+    fx.ink = 0.55f * Ease(0.0f, 0.10f, t) * (1.0f - Ease(0.15f, 0.40f, t));
+  } else if (s.strength > 0.5f) {
+    fx.style = t < 0.055f ? 0.0f : t < 0.125f ? 1.0f : 2.0f;
+    fx.ink = 1.0f - Ease(0.20f, 0.30f, t);
+  }
+  const float left = 1.0f - Ease(length * 0.45f, length, t);
+  fx.bolts = s.strength * left;
+  fx.warp = s.strength * std::exp(-t * 5.0f);
+  fx.cracks = s.strength * (1.0f - Ease(length * 0.35f, length * 0.8f, t));
+  fx.gloom = std::max(fx.gloom, std::min(1.0f, s.strength * 1.2f) * left);
+  fx.seed = float((now - s.from) / (calm ? 160 : 66) % 64) * 0.37f;
+  return fx;
+}
 
 std::string TextureName(const std::vector<uint8_t>& raw, const rs::capture::DecodedTexture& tex) {
   const uint64_t h = XXH3_64bits(raw.data(), raw.size());
@@ -571,6 +668,7 @@ void WorkerMain() {
     static int64_t record_left = 0;   // frames still to record (record.trigger)
     static std::string record_out;
     static FILE* record_pipe = nullptr;
+    static std::vector<std::vector<uint8_t>> record_frames;
     static uint32_t record_w = 0, record_h = 0;
     static bool shot_to_screenshots = false;  // F12 (else the test trigger)
     bool shot_this = false;
@@ -623,10 +721,12 @@ void WorkerMain() {
     g_picture_aspect.store(aspect);
     renderer->SetAspectMask2D(REXCVAR_GET(realsteel_native_aspect_mask_2d));
     renderer->SetFullCapture(REXCVAR_GET(realsteel_capture_full));
+    renderer->SetWindowCapture(REXCVAR_GET(realsteel_capture_window));
     renderer->SetPrerotate(REXCVAR_GET(realsteel_native_prerotate));
     renderer->SetLowEnd(REXCVAR_GET(realsteel_native_crowd),
                         REXCVAR_GET(realsteel_native_texture_quality) == "half");
     renderer->SetAmbientOcclusion(float(REXCVAR_GET(realsteel_ambient_occlusion)));
+    renderer->SetImpact(ImpactNow());
     renderer->SetCamera(g_camera_fov.load(), g_camera_near.load(), g_camera_far.load());
     {
       static bool last_pack = REXCVAR_GET(realsteel_texture_pack);
@@ -645,7 +745,7 @@ void WorkerMain() {
                         static_cast<float>(REXCVAR_GET(realsteel_native_hdr_paper)));
     renderer->SetLiveOptions(
         internal_w, internal_h, REXCVAR_GET(realsteel_native_stretch),
-        static_cast<float>(REXCVAR_GET(realsteel_native_gamma)),
+        static_cast<float>(REXCVAR_GET(realsteel_native_gamma)) * DarkenedBy(),
         !REXCVAR_GET(realsteel_native_dof));
     {
       // Frames over the last ~half second (2026-10-12: a running average of
@@ -708,9 +808,17 @@ void WorkerMain() {
       if (record_pipe != nullptr && (w != record_w || h != record_h)) {
         record_left = 1;  // the size changed: end the clip here
       } else if (record_pipe != nullptr) {
-        std::fwrite(rgba.data(), 1, size_t(w) * h * 4, record_pipe);
+        // Kept until the clip is over: the pipe would slow the game down.
+        // Long clips are written as they come.
+        record_frames.push_back(std::move(rgba));
+        rgba = {};
       }
-      if (--record_left == 0 && record_pipe != nullptr) {
+      if (--record_left == 0 || record_frames.size() >= 300) {
+        for (const std::vector<uint8_t>& f : record_frames)
+          if (record_pipe != nullptr) std::fwrite(f.data(), 1, f.size(), record_pipe);
+        record_frames.clear();
+      }
+      if (record_left == 0 && record_pipe != nullptr) {
 #ifdef _WIN32
         _pclose(record_pipe);
 #else
@@ -973,6 +1081,41 @@ void Publish(uint8_t* base, Handoff& bytes) {
 }  // namespace
 
 unsigned char* GuestBase() { return g_base; }
+
+void Impact(float x, float y, float strength, uint32_t milliseconds, uint32_t colour) {
+  std::lock_guard<std::mutex> lock(g_impact_mutex);
+  g_impact.x = std::clamp(x, 0.0f, 1.0f);
+  g_impact.y = std::clamp(y, 0.0f, 1.0f);
+  g_impact.strength = std::clamp(strength, 0.0f, 1.0f);
+  g_impact.length = milliseconds;
+  g_impact.colour = colour;
+  g_impact.from = NowMs();
+  g_impact.closeup = 0;
+}
+
+void PrepareImpact() { g_impact_wanted = true; }
+
+void ImpactAt(float x, float y) {
+  std::lock_guard<std::mutex> lock(g_impact_mutex);
+  g_impact.x = std::clamp(x, 0.0f, 1.0f);
+  g_impact.y = std::clamp(y, 0.0f, 1.0f);
+}
+
+void Closeup(float x, float y, float zoom) {
+  std::lock_guard<std::mutex> lock(g_impact_mutex);
+  g_impact.face_x = std::clamp(x, 0.0f, 1.0f);
+  g_impact.face_y = std::clamp(y, 0.0f, 1.0f);
+  g_impact.wanted = std::clamp(zoom, 1.0f, 4.0f);
+  g_impact.closeup = NowMs();
+}
+
+void Darken(float depth, uint32_t milliseconds) {
+  if (REXCVAR_GET(realsteel_reduce_flashes)) depth *= 0.3f;
+  g_dark_length = 0;
+  g_dark_depth = depth;
+  g_dark_from = NowMs();
+  g_dark_length = milliseconds;
+}
 
 void RequestScreenshot() {
   g_screenshot_requested.store(true);

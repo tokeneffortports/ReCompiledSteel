@@ -307,14 +307,26 @@ public class LauncherActivity extends Activity {
         return 0;
     }
 
+    // Real Steel add-ons installed (the game's own mod package is not one).
+    private int addonCount() {
+        File[] list = new File(RunState.dataRoot(), "user/0000000000000000/584111E0/00000002")
+            .listFiles(f -> f.isDirectory() && !f.getName().startsWith("4D4F44"));
+        return list != null ? list.length : 0;
+    }
+
+    // Whether one of them is new enough to build robots and fighters on.
+    private boolean modAddon() {
+        File[] list = new File(RunState.dataRoot(), "user/0000000000000000/584111E0/00000002")
+            .listFiles(f -> !f.getName().startsWith("4D4F44") && new File(f, "pac/edit/DLC04_edit.pac").isFile());
+        return list != null && list.length > 0;
+    }
+
     private void refresh() {
         boolean canRead = RunState.hasFileAccess();
         File root = RunState.dataRoot();
         boolean game = new File(root, "game/default.xex").isFile();
         boolean update = new File(root, "game/default.xexp").isFile() && new File(root, "tu/pac").isDirectory();
-        File addonDir = new File(root, "user/0000000000000000/584111E0/00000002");
-        String[] addonList = addonDir.list();
-        int addons = addonList != null ? addonList.length : 0;
+        int addons = addonCount();
 
         SpannableStringBuilder text = new SpannableStringBuilder();
         line(text, canRead ? GOOD : BAD, "File access",
@@ -423,6 +435,7 @@ public class LauncherActivity extends Activity {
     private void confirmFighters(String folder, Map<String, String> found) {
         String game = found.getOrDefault("game", "");
         String names = found.getOrDefault("fighters", "");
+        String arena = found.getOrDefault("arena", "");
         if (game.isEmpty() || names.isEmpty()) {
             message.setText("No supported game was found in " + folder + ". Pick the folder holding its "
                             + "Xbox 360 packages, as copied from your console.");
@@ -432,7 +445,11 @@ public class LauncherActivity extends Activity {
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Import fighters")
             .setMessage("Found " + game + ":\n\n• " + names.replace("|", "\n• ")
-                        + "\n\nImport them? They appear in character select.")
+                        + (arena.isEmpty() ? "" : "\n• the arena " + arena)
+                        + "\n\nImport them? The fighters appear in character select"
+                        + (arena.isEmpty() ? "." : ", the arena in local multiplayer (RB on the versus screen).")
+                        + (modAddon() ? "" : "\n\nNote: they need one of Real Steel's later add-ons (REAL STEEL Add-on "
+                           + "19 or newer), and none is installed. Until you install one, the game leaves the fighters out."))
             .setPositiveButton("Import", (d, w) -> runFighters(folder))
             .setNegativeButton("Cancel", null)
             .show();

@@ -1,7 +1,9 @@
+#include "realsteel_achievements.h"
 #include "realsteel_overlay.h"
 #include "realsteel_framerate.h"
 
 #include "realsteel_keyboard.h"
+#include "realsteel_mods_list.h"
 #include "realsteel_mods_pack.h"
 #include "realsteel_icon.h"
 #include "realsteel_native_present.h"
@@ -81,6 +83,7 @@ namespace {
 
 constexpr const char* kSettingsFile = "realsteel_settings.cfg";
 constexpr const char* kLabTab = "Debug";
+constexpr const char* kModsTab = "Mods";
 
 // ---------------------------------------------------------------------------
 // The settings table. One row per setting; the page, the defaults button and
@@ -237,6 +240,9 @@ const std::vector<Setting>& Settings() {
         {"Anisotropic 16x", "16"}}},
       {"Graphics", "Depth of field", "realsteel_native_dof", Kind::kToggle,
        "false", "The game's background blur."},
+      {"Graphics", "Reduce flashes", "realsteel_reduce_flashes", Kind::kToggle, "false",
+       "Softer flashes in the effects of added moves, for players sensitive to "
+       "flashing pictures. The game's own effects stay as they are."},
       // Low-end options (2026-10-15): the defaults are the game as made.
       {"Graphics", "Crowd", "realsteel_native_crowd", Kind::kToggle, "true",
        "The audience in the stands. Off is faster on slow devices."},
@@ -355,11 +361,141 @@ const std::vector<const char*>& Sections() {
       for (const char* name : out) seen = seen || std::strcmp(name, s.section) == 0;
       if (!seen) out.push_back(s.section);
     }
+    out.push_back(kModsTab);   // drawn by DrawMods
     // the robot lab (development: live stats of full robots)
     if (REXCVAR_GET(realsteel_robot_lab)) out.push_back(kLabTab);
     return out;
   }();
   return sections;
+}
+
+// ---------------------------------------------------------------------------
+// Mods tab: what is installed, with a switch each, and why one was not loaded
+// (realsteel_mods_list.h). Returns the text for the help line.
+// ---------------------------------------------------------------------------
+constexpr const char* kUseModsHelp =
+    "Off starts the game without any mod, to see whether a problem comes from one.";
+
+// The tabs of the Mods page: a kind of mod each (ModEntry::kind).
+struct ModTab {
+  const char* name;
+  const char* kind;
+};
+constexpr ModTab kModTabs[] = {{"Robots", "Robot"}, {"Parts", "Parts"}, {"Moves", "Move"}, {"Arenas", "Arena"}, {"Leagues", "League"}, {"Other", ""}};
+constexpr const char* kNoModsHelp = "Mods go into the mods folder of the game, one folder each.";
+
+const char* PlanName(realsteel::mods::ModPlan plan, bool gone) {
+  using realsteel::mods::ModPlan;
+  switch (plan) {
+    case ModPlan::kOff: return "OFF";
+    case ModPlan::kOn: return gone ? "GONE" : "ON";
+    case ModPlan::kNewId: return "NEW ID";
+    case ModPlan::kOwnId: return "AUTHOR'S ID";
+    case ModPlan::kRemove: return "REMOVE";
+  }
+  return "";
+}
+
+std::string ModHelp(const realsteel::mods::ModEntry& m) {
+  using realsteel::mods::ModPlan;
+  const ModPlan plan = realsteel::mods::PlanOf(m);
+  if (plan == ModPlan::kRemove)
+    return m.parts           ? "At the next start: robots get standard parts instead, its id is free."
+                             : "At the next start: taken out of the mods folder, its id is free.";
+  if (plan == ModPlan::kNewId) return "At the next start: a free id, saves follow. Online, both players need the same ids.";
+  if (plan == ModPlan::kOwnId) return "At the next start: back to the id its author gave it, saves follow.";
+  if (m.gone) return m.problem + " REMOVE gives them standard ones.";
+  if (!m.problem.empty()) return (m.kind.empty() ? "Not a mod: " : "Not loaded: ") + m.problem;
+  if (!m.clash.empty()) return "Id clash: " + m.clash + " It got " + std::to_string(m.id) + " for now. Online needs the same ids.";
+  if (!m.fighter_clash.empty())
+    return "Fighter id clash: " + m.fighter_clash + " It got " + std::to_string(m.fighter) + " for now. Online needs the same ids.";
+  std::string help = m.fighter >= 0      ? "Off: not in character select, and robots wearing its parts look standard."
+                     : m.kind == "Robot" ? "Off: the fighter is not in character select."
+                     : m.kind == "Parts" ? "Off: robots wearing its parts look standard."
+                     : m.kind == "Move" ? "Off: robots get one of the game's moves."
+                     : m.kind == "League" ? "Off: it is not in Downloaded Stages."
+                                        : "Off: the arena is not in the list.";
+  std::string head = m.id >= 0 ? "Id " + std::to_string(m.id) + (m.moved ? " (moved)" : "") : "";
+  if (m.fighter >= 0) head += ", fighter " + std::to_string(m.fighter);
+  if (!m.about.empty()) head += (head.empty() ? "" : ", ") + m.about;
+  return (head.empty() ? "" : head + ". ") + help;
+}
+
+std::string DrawMods(float control_x, bool focus_first, int* rows) {
+  namespace mods = realsteel::mods;
+  const ImVec4 kGrey(0.55f, 0.60f, 0.66f, 1.0f), kAmber(1.0f, 0.72f, 0.30f, 1.0f);
+  std::string help;
+  const std::vector<mods::ModEntry> all_mods = mods::ModList();
+  static int tab = 0;
+  std::vector<mods::ModEntry> list;
+  for (const mods::ModEntry& m : all_mods)
+    if (m.kind == kModTabs[tab].kind) list.push_back(m);
+  for (int i = 0; i < int(std::size(kModTabs)); ++i) {
+    if (kModTabs[i].kind[0] == 0 && std::none_of(all_mods.begin(), all_mods.end(), [](const mods::ModEntry& m) { return m.kind.empty(); })) continue;
+    if (i != 0) ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, i == tab ? ImVec4(0.11f, 0.41f, 0.43f, 0.94f) : ImVec4(0.02f, 0.04f, 0.055f, 0.84f));
+    if (ImGui::Button(kModTabs[i].name)) tab = i;
+    ImGui::PopStyleColor();
+  }
+  ++*rows;
+  auto row = [&](const char* label, bool* on) {
+    ++*rows;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(control_x);
+    if (focus_first && *rows == 2) ImGui::SetKeyboardFocusHere();
+    return ImGui::Checkbox("##on", on);
+  };
+  auto pointed = [] { return ImGui::IsItemHovered() || ImGui::IsItemFocused(); };
+  bool all = mods::ModsOn();
+  if (row("Use mods", &all)) mods::SwitchMods(all);
+  if (pointed())
+    help = kUseModsHelp;
+  ImGui::SameLine();
+  if (mods::ModChangesWait()) ImGui::TextColored(kAmber, "Restart the game to apply your changes");
+  else ImGui::TextColored(kGrey, "%s", all ? "" : "Off");
+  if (list.empty()) {
+    ++*rows;
+    ImGui::TextColored(kGrey, "None installed. %s", kNoModsHelp);
+  }
+  for (const mods::ModEntry& m : list) {
+    ImGui::PushID(m.folder.c_str());
+    if (m.kind.empty()) {   // a folder that is no mod: nothing to switch
+      ++*rows;
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(m.name.c_str());
+      ImGui::SameLine(control_x);
+      ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+      ImGui::Selectable("Not a mod");
+      ImGui::PopStyleColor();
+      if (pointed()) help = ModHelp(m);
+      ImGui::PopID();
+      continue;
+    }
+    const mods::ModPlan plan = mods::PlanOf(m);
+    ++*rows;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(m.name.c_str());
+    ImGui::SameLine(control_x);
+    ImGui::BeginDisabled(!all);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.0f);
+    if (ImGui::BeginCombo("##plan", PlanName(plan, m.gone))) {
+      for (const mods::ModPlan p : mods::PlansFor(m))
+        if (ImGui::Selectable(PlanName(p, m.gone), p == plan)) mods::SetPlan(m.folder, p);
+      ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+    const bool here = pointed();
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (m.gone) ImGui::TextColored(kAmber, "Folder gone, parts in a save");
+    else if (!m.problem.empty()) ImGui::TextColored(kAmber, "Not loaded");
+    else if (!m.clash.empty() || !m.fighter_clash.empty()) ImGui::TextColored(kAmber, "Id clash");
+    else ImGui::TextColored(kGrey, "%s", m.about.c_str());
+    if (here || ImGui::IsItemHovered()) help = ModHelp(m);
+    ImGui::PopID();
+  }
+  return help;
 }
 
 // ---------------------------------------------------------------------------
@@ -470,13 +606,19 @@ constexpr const char* kLegacy[] = {
     "realsteel_native_fxaa",
 };
 
+// "Mute in background" has switched audio_mute on, not the player.
+std::atomic<bool> g_muted_by_us{false};
+
 void SaveSettings() {
   FILE* f = std::fopen(kSettingsFile, "w");
   if (f == nullptr) return;
   std::fputs("# Real Steel settings (written by the in-game settings page)\n", f);
   for (const Setting& s : Settings()) {
     if (s.kind == Kind::kInfo || s.kind == Kind::kAction || s.cvar[0] == 0) continue;
-    std::fprintf(f, "%s=%s\n", s.cvar, rex::cvar::GetFlagByName(s.cvar).c_str());
+    // The background's mute is not a setting: saved while closing the game, it
+    // made every later start silent.
+    const bool ours = g_muted_by_us && std::string_view(s.cvar) == "audio_mute";
+    std::fprintf(f, "%s=%s\n", s.cvar, ours ? "false" : rex::cvar::GetFlagByName(s.cvar).c_str());
   }
   for (const char* name : kStoredOnly) {
     std::fprintf(f, "%s=%s\n", name, rex::cvar::GetFlagByName(name).c_str());
@@ -732,7 +874,22 @@ class SettingsPage : public rex::ui::ImGuiDialog {
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f * ui, 5.0f * ui));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f * ui);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.0f * ui);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.06f, 0.08f, 0.94f));
+    // the game's panel: black, steel grey and its cyan
+    const std::pair<ImGuiCol, ImVec4> colors[] = {
+        {ImGuiCol_WindowBg, ImVec4(0.02f, 0.03f, 0.04f, 0.94f)},      {ImGuiCol_Border, ImVec4(0.47f, 0.50f, 0.53f, 0.78f)},
+        {ImGuiCol_Separator, ImVec4(0.30f, 0.33f, 0.36f, 0.78f)},     {ImGuiCol_Button, ImVec4(0.09f, 0.11f, 0.13f, 1.0f)},
+        {ImGuiCol_ButtonHovered, ImVec4(0.11f, 0.41f, 0.43f, 0.80f)}, {ImGuiCol_ButtonActive, ImVec4(0.16f, 0.60f, 0.63f, 1.0f)},
+        {ImGuiCol_FrameBg, ImVec4(0.09f, 0.11f, 0.13f, 1.0f)},        {ImGuiCol_FrameBgHovered, ImVec4(0.07f, 0.24f, 0.26f, 1.0f)},
+        {ImGuiCol_FrameBgActive, ImVec4(0.11f, 0.41f, 0.43f, 1.0f)},  {ImGuiCol_CheckMark, ImVec4(0.27f, 0.84f, 0.88f, 1.0f)},
+        {ImGuiCol_SliderGrab, ImVec4(0.27f, 0.84f, 0.88f, 0.90f)},    {ImGuiCol_SliderGrabActive, ImVec4(0.50f, 0.95f, 1.0f, 1.0f)},
+        {ImGuiCol_Header, ImVec4(0.11f, 0.41f, 0.43f, 0.94f)},        {ImGuiCol_HeaderHovered, ImVec4(0.11f, 0.41f, 0.43f, 0.80f)},
+        {ImGuiCol_HeaderActive, ImVec4(0.16f, 0.60f, 0.63f, 1.0f)},   {ImGuiCol_PopupBg, ImVec4(0.02f, 0.03f, 0.04f, 0.98f)},
+        {ImGuiCol_ScrollbarBg, ImVec4(0.05f, 0.06f, 0.07f, 0.80f)},   {ImGuiCol_ScrollbarGrab, ImVec4(0.30f, 0.33f, 0.36f, 1.0f)},
+        {ImGuiCol_ScrollbarGrabHovered, ImVec4(0.11f, 0.41f, 0.43f, 1.0f)},
+        {ImGuiCol_ScrollbarGrabActive, ImVec4(0.16f, 0.60f, 0.63f, 1.0f)},
+        {ImGuiCol_NavCursor, ImVec4(0.27f, 0.84f, 0.88f, 1.0f)},
+    };
+    for (const auto& [slot, color] : colors) ImGui::PushStyleColor(slot, color);
 
     // Dim the game behind the page.
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize,
@@ -790,8 +947,8 @@ class SettingsPage : public rex::ui::ImGuiDialog {
         if (i != 0) ImGui::SameLine();
         const bool current = i == tab_;
         ImGui::PushStyleColor(ImGuiCol_Button,
-                              current ? ImVec4(0.16f, 0.45f, 0.62f, 1.0f)
-                                      : ImVec4(0.14f, 0.16f, 0.20f, 1.0f));
+                              current ? ImVec4(0.11f, 0.41f, 0.43f, 0.94f)
+                                      : ImVec4(0.09f, 0.11f, 0.13f, 1.0f));
         // Tabs are reached with LB / RB, not by walking through them.
         ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
         if (ImGui::Button(sections[i], ImVec2(tab_width, 0.0f))) tab_ = i;
@@ -817,6 +974,12 @@ class SettingsPage : public rex::ui::ImGuiDialog {
       if (lab_tab) {
         DrawRobotLab(ui);
         rows = visible_rows;
+      }
+      std::string mods_help;
+      if (std::strcmp(sections[tab_], kModsTab) == 0) {
+        mods_help = DrawMods(control_x, focus_first_row_, &rows);
+        focus_first_row_ = false;
+        if (!mods_help.empty()) hovered_help = mods_help.c_str();
       }
       for (const Setting& s : Settings()) {
         if (lab_tab || std::strcmp(s.section, sections[tab_]) != 0) continue;
@@ -934,6 +1097,10 @@ class SettingsPage : public rex::ui::ImGuiDialog {
       ImGui::PopStyleColor();
 
       if (ImGui::Button("Reset this tab")) {
+        if (std::strcmp(sections[tab_], kModsTab) == 0) {
+          realsteel::mods::SwitchMods(true);
+          for (const auto& m : realsteel::mods::ModList()) realsteel::mods::SetPlan(m.folder, realsteel::mods::ModPlan::kOn);
+        }
         for (const Setting& s : Settings()) {
           if (std::strcmp(s.section, sections[tab_]) == 0 && s.kind != Kind::kInfo && s.kind != Kind::kAction) SetValue(s, s.default_value);
         }
@@ -962,7 +1129,7 @@ class SettingsPage : public rex::ui::ImGuiDialog {
       }
     }
     ImGui::End();
-    ImGui::PopStyleColor();
+    ImGui::PopStyleColor(int(std::size(colors)));
     ImGui::PopStyleVar(5);
     ImGui::PopFont();
     first_frame_ = false;
@@ -1090,8 +1257,9 @@ class AchievementToast : public rex::ui::ImGuiDialog {
  public:
   explicit AchievementToast(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {}
   void Push(std::string label, uint32_t gamerscore) {
-    queue_.push_back({std::move(label), gamerscore});
+    queue_.push_back({std::move(label), std::to_string(gamerscore) + " G"});
   }
+  void Push(std::string label, std::string note) { queue_.push_back({std::move(label), std::move(note)}); }
   bool Idle() const { return queue_.empty(); }
 
  protected:
@@ -1125,7 +1293,7 @@ class AchievementToast : public rex::ui::ImGuiDialog {
       ImGui::PushFont(g_font, 24.0f * ui);
       ImGui::TextUnformatted(queue_.front().label.c_str());
       ImGui::PopFont();
-      ImGui::TextDisabled("%u G", queue_.front().gamerscore);
+      ImGui::TextDisabled("%s", queue_.front().note.c_str());
     }
     ImGui::End();
     ImGui::PopStyleColor(2);
@@ -1135,8 +1303,7 @@ class AchievementToast : public rex::ui::ImGuiDialog {
 
  private:
   struct Item {
-    std::string label;
-    uint32_t gamerscore;
+    std::string label, note;
   };
   std::vector<Item> queue_;
   std::chrono::steady_clock::time_point shown_since_{};
@@ -1202,6 +1369,10 @@ void PollAchievements() {
   const auto now = std::chrono::steady_clock::now();
   if (now - last < std::chrono::milliseconds(500)) return;
   last = now;
+  for (std::string& label : realsteel::achievements::TakeNew()) {
+    if (g_toast == nullptr) g_toast = std::make_unique<AchievementToast>(g_imgui.get());
+    g_toast->Push(std::move(label), "ReCompiled Steel");
+  }
   auto* ks = rex::system::kernel_state();
   if (ks == nullptr) return;
   auto list = ks->achievements().ListAchievements();
@@ -1235,6 +1406,8 @@ class AchievementsPage : public rex::ui::ImGuiDialog {
         }
       }
     }
+    own_ = realsteel::achievements::List();
+    for (const auto& a : own_) unlocked_count_ += a.unlocked;
   }
   bool want_close() const { return want_close_; }
 
@@ -1261,7 +1434,7 @@ class AchievementsPage : public rex::ui::ImGuiDialog {
       ImGui::PopFont();
       ImGui::SameLine();
       ImGui::TextColored(ImVec4(0.5f, 0.62f, 0.68f, 1.0f), "  %d / %d unlocked, %u / %u G",
-                         unlocked_count_, int(list_.size()), score_, total_score_);
+                         unlocked_count_, int(list_.size() + own_.size()), score_, total_score_);
       ImGui::Separator();
       ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, (realsteel::touch::HasTouch() ? 28.0f : 14.0f) * ui);
       ImGui::BeginChild("##list", ImVec2(0.0f, -ImGui::GetFrameHeightWithSpacing()), ImGuiChildFlags_None,
@@ -1283,6 +1456,21 @@ class AchievementsPage : public rex::ui::ImGuiDialog {
         const std::string& text =
             unlocked || a.unachieved_description.empty() ? a.description : a.unachieved_description;
         ImGui::TextDisabled("%s", text.c_str());
+        ImGui::EndGroup();
+        ImGui::PopID();
+      }
+      for (size_t i = 0; i < own_.size(); ++i) {
+        const auto& a = own_[i];
+        ImGui::PushID(int(list_.size() + i));
+        ImGui::Selectable("##row", false, ImGuiSelectableFlags_None,
+                          ImVec2(0.0f, ImGui::GetTextLineHeight() * 2.0f + 4.0f * ui));
+        ImGui::SameLine(4.0f * ui);
+        ImGui::BeginGroup();
+        ImGui::TextColored(a.unlocked ? ImVec4(0.35f, 0.88f, 0.9f, 1.0f) : ImVec4(0.62f, 0.64f, 0.68f, 1.0f), "%s%s",
+                           a.unlocked ? "" : "(locked)  ", a.label.c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("ReCompiled Steel");
+        ImGui::TextDisabled("%s", a.description.c_str());
         ImGui::EndGroup();
         ImGui::PopID();
       }
@@ -1309,6 +1497,7 @@ class AchievementsPage : public rex::ui::ImGuiDialog {
 
  private:
   std::vector<rex::system::AchievementInfo> list_;
+  std::vector<realsteel::achievements::Own> own_;
   std::vector<bool> unlocked_;
   int unlocked_count_ = 0;
   uint32_t score_ = 0, total_score_ = 0;
@@ -1552,17 +1741,14 @@ class FocusListener : public rex::ui::WindowListener {
   void OnLostFocus(rex::ui::UISetupEvent&) override {
     if (!REXCVAR_GET(realsteel_mute_background)) return;
     if (rex::cvar::GetFlagByName("audio_mute") == "true") return;  // the player's own mute
+    g_muted_by_us = true;
     rex::cvar::SetFlagByName("audio_mute", "true");
-    muted_by_us_ = true;
   }
   void OnGotFocus(rex::ui::UISetupEvent&) override {
-    if (!muted_by_us_) return;
-    muted_by_us_ = false;
+    if (!g_muted_by_us) return;
     rex::cvar::SetFlagByName("audio_mute", "false");
+    g_muted_by_us = false;
   }
-
- private:
-  bool muted_by_us_ = false;
 };
 FocusListener g_focus_listener;
 
@@ -1811,12 +1997,39 @@ struct NativePage {
   std::string title;
   std::string section;  // upper case: the tab it belongs to
   std::vector<const Setting*> rows;
+  std::vector<int> mods;   // the Mods pages instead: kUseMods, kNoMods or a place in ModList()
+  std::string sub;         // its tab in the second row
 };
+constexpr int kUseMods = -1, kNoMods = -2;
 
 const std::vector<NativePage>& NativePages() {
   static const std::vector<NativePage> pages = [] {
     std::vector<NativePage> out;
     for (const char* section : Sections()) {
+      if (std::strcmp(section, kModsTab) == 0) {
+        const std::vector<realsteel::mods::ModEntry> list = realsteel::mods::ModList();   // the same for the whole session
+        for (const ModTab& tab : kModTabs) {
+          std::vector<int> rows{kUseMods};
+          for (size_t i = 0; i < list.size(); ++i)
+            if (list[i].kind == tab.kind) rows.push_back(int(i));
+          if (rows.size() == 1) {
+            if (tab.kind[0] == 0) continue;
+            rows.push_back(kNoMods);
+          }
+          const size_t count = (rows.size() + 5) / 6;
+          for (size_t p = 0; p < count; ++p) {
+            NativePage page;
+            page.section = "MODS";
+            page.sub = tab.name;
+            for (char& c : page.sub) c = char(std::toupper(uint8_t(c)));
+            page.title = "MODS  -  " + page.sub;
+            if (count > 1) page.title += "  " + std::to_string(p + 1) + "/" + std::to_string(count);
+            for (size_t r = p * 6; r < rows.size() && r < p * 6 + 6; ++r) page.mods.push_back(rows[r]);
+            out.push_back(std::move(page));
+          }
+        }
+        continue;
+      }
       std::vector<const Setting*> rows;
       for (const Setting& s : Settings()) {
 #if defined(__ANDROID__)
@@ -1846,6 +2059,16 @@ const Setting* NativeSetting(int page, int row) {
   if (page < 1 || page > int(pages.size()) || row < 0) return nullptr;
   const NativePage& p = pages[size_t(page - 1)];
   return row < int(p.rows.size()) ? p.rows[size_t(row)] : nullptr;
+}
+
+// The Mods page's row, or false. |which|: kUseMods or a place in ModList().
+bool ModRow(int page, int row, int* which) {
+  const auto& pages = NativePages();
+  if (page < 1 || page > int(pages.size()) || row < 0) return false;
+  const NativePage& p = pages[size_t(page - 1)];
+  if (row >= int(p.mods.size())) return false;
+  *which = p.mods[size_t(row)];
+  return true;
 }
 
 std::string Upper(std::string text) {
@@ -1892,6 +2115,22 @@ const std::vector<Tab>& Tabs() {
   return tabs;
 }
 
+// The second row: the tabs of the Mods pages.
+const std::vector<Tab>& ModTabs() {
+  static const std::vector<Tab> tabs = [] {
+    std::vector<Tab> out;
+    const auto& pages = NativePages();
+    for (size_t i = 0; i < pages.size(); ++i) {
+      if (pages[i].sub.empty()) continue;
+      const int page = int(i) + 1;
+      if (!out.empty() && out.back().name == pages[i].sub) out.back().last_page = page;
+      else out.push_back({pages[i].sub, page, page});
+    }
+    return out;
+  }();
+  return tabs;
+}
+
 class TabStrip : public rex::ui::ImGuiDialog {
  public:
   explicit TabStrip(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {}
@@ -1904,65 +2143,68 @@ class TabStrip : public rex::ui::ImGuiDialog {
     // The panel's frame spans x 523..1117 with its title bar from y 88
     // (guest pixels); the strip sits just above it.
     const float x0 = band[0] + 523.0f * k, x1 = band[0] + 1117.0f * k;
-    const float y0 = band[1] + 52.0f * k, y1 = band[1] + 84.0f * k;
     const int page = g_panel_page.load();
+    const auto& mods = ModTabs();
+    const bool two = !mods.empty() && page >= mods.front().first_page && page <= mods.back().last_page;
+    // The main tabs in two rows, so that their names stay readable; on a Mods
+    // page its own tabs under them. LB / RB stand at both ends.
     const auto& tabs = Tabs();
+    const size_t half = (tabs.size() + 1) / 2;
+    const std::vector<Tab> upper(tabs.begin(), tabs.begin() + half), lower(tabs.begin() + half, tabs.end());
+    const float high = 24.0f * k, step = 26.0f * k, badge_w = 36.0f * k, gap = 4.0f * k;
+    const float top = band[1] + (two ? 7.0f : 33.0f) * k;
+    const int pages = int(NativePages().size()) + 1;
+    if (Badge(io, k, x0, top, badge_w, high + step, "LB")) g_panel_request.store((page + pages - 1) % pages);
+    if (Badge(io, k, x1 - badge_w, top, badge_w, high + step, "RB")) g_panel_request.store((page + 1) % pages);
+    const float in0 = x0 + badge_w + gap, in1 = x1 - badge_w - gap;
+    Row(io, k, in0, in1, top, high, upper, page);
+    Row(io, k, in0, in1, top + step, high, lower, page);
+    if (two) Row(io, k, x0, x1, top + 2.0f * step, high, mods, page);
+  }
+
+ private:
+  static bool Hit(const ImGuiIO& io, float xa, float xb, float ya, float yb) {
+    return ImGui::IsMouseClicked(ImGuiMouseButton_Left) && io.MousePos.x >= xa && io.MousePos.x < xb && io.MousePos.y >= ya &&
+           io.MousePos.y < yb;
+  }
+
+  // LB / RB, as the game draws its button glyphs. True when clicked.
+  bool Badge(const ImGuiIO& io, float k, float x, float y, float w, float h, const char* text) {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
-    // Text size: the largest up to 17 guest pixels that fits the tabs.
-    const float badge_w = 36.0f * k, gap = 4.0f * k, pad = 8.0f * k;
-    float size = 17.0f * k;
+    const float mid = y + h * 0.5f, ts = 15.0f * k;
+    dl->AddRectFilled(ImVec2(x, mid - 12.0f * k), ImVec2(x + w, mid + 12.0f * k), IM_COL32(225, 228, 232, 255), 2.0f * k);
+    const ImVec2 sz = g_font->CalcTextSizeA(ts, FLT_MAX, 0.0f, text);
+    for (float dx : {0.0f, 0.7f * k})   // twice, a hair apart: bolder
+      dl->AddText(g_font, ts, ImVec2(x + (w - sz.x) * 0.5f + dx, mid - sz.y * 0.5f), IM_COL32(10, 12, 14, 255), text);
+    return Hit(io, x, x + w, y, y + h);
+  }
+
+  // One row of tabs across x0..x1; a click opens the tab.
+  void Row(const ImGuiIO& io, float k, float x0, float x1, float y0, float high, const std::vector<Tab>& tabs, int page) {
+    if (tabs.empty()) return;
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    const float y1 = y0 + high, gap = 3.0f * k, pad = 6.0f * k;
+    float size = 15.0f * k;
     auto total = [&](float sz) {
-      float w = 2.0f * (badge_w + gap);
-      for (const Tab& t : tabs) {
-        w += g_font->CalcTextSizeA(sz, FLT_MAX, 0.0f, t.name.c_str()).x + 2.0f * pad + gap;
-      }
-      return w - gap;
+      float w = -gap;
+      for (const Tab& t : tabs) w += g_font->CalcTextSizeA(sz, FLT_MAX, 0.0f, t.name.c_str()).x + 2.0f * pad + gap;
+      return w;
     };
     while (size > 9.0f * k && total(size) > x1 - x0) size -= 0.5f * k;
-    const float spare = std::max(0.0f, (x1 - x0) - total(size));
-    const float extra = spare / float(tabs.size());  // tabs share the rest
-    const ImU32 frame = IM_COL32(120, 128, 136, 200);
-    const ImU32 fill = IM_COL32(6, 10, 14, 215);
-    const ImU32 lit = IM_COL32(28, 104, 110, 240);
-    const ImU32 lit_edge = IM_COL32(70, 215, 225, 255);
-    const float round = 3.0f * k;
-    const bool click = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-    const ImVec2 mouse = io.MousePos;
-    auto hit = [&](float a, float b) {
-      return click && mouse.x >= a && mouse.x < b && mouse.y >= y0 && mouse.y < y1;
-    };
-    // LB / RB badges, as the game draws its button glyphs.
-    auto badge = [&](float x, const char* text) {
-      const float by0 = y0 + 4.0f * k, by1 = y1 - 4.0f * k;
-      dl->AddRectFilled(ImVec2(x, by0), ImVec2(x + badge_w, by1), IM_COL32(225, 228, 232, 255),
-                        2.0f * k);
-      const float ts = 15.0f * k;
-      const ImVec2 sz = g_font->CalcTextSizeA(ts, FLT_MAX, 0.0f, text);
-      const ImVec2 at(x + (badge_w - sz.x) * 0.5f, (by0 + by1 - sz.y) * 0.5f);
-      for (float dx : {0.0f, 0.7f * k}) {  // twice, a hair apart: bolder
-        dl->AddText(g_font, ts, ImVec2(at.x + dx, at.y), IM_COL32(10, 12, 14, 255), text);
-      }
-    };
-    const int pages = int(NativePages().size()) + 1;
+    const float extra = std::max(0.0f, (x1 - x0) - total(size)) / float(tabs.size());   // the tabs share the rest
     float x = x0;
-    badge(x, "LB");
-    if (hit(x, x + badge_w)) g_panel_request.store((page + pages - 1) % pages);
-    x += badge_w + gap;
     for (const Tab& t : tabs) {
       const float tw = g_font->CalcTextSizeA(size, FLT_MAX, 0.0f, t.name.c_str()).x;
       const float w = tw + 2.0f * pad + extra;
       const bool current = page >= t.first_page && page <= t.last_page;
-      dl->AddRectFilled(ImVec2(x, y0), ImVec2(x + w, y1), current ? lit : fill, round);
-      dl->AddRect(ImVec2(x, y0), ImVec2(x + w, y1), current ? lit_edge : frame, round, 0,
+      dl->AddRectFilled(ImVec2(x, y0), ImVec2(x + w, y1), current ? IM_COL32(28, 104, 110, 240) : IM_COL32(6, 10, 14, 215), 3.0f * k);
+      dl->AddRect(ImVec2(x, y0), ImVec2(x + w, y1), current ? IM_COL32(70, 215, 225, 255) : IM_COL32(120, 128, 136, 200), 3.0f * k, 0,
                   std::max(1.0f, (current ? 1.5f : 1.0f) * k));
-      dl->AddText(g_font, size, ImVec2(x + (w - tw) * 0.5f, (y0 + y1 - size) * 0.5f),
-                  current ? IM_COL32(255, 255, 255, 255) : IM_COL32(165, 172, 178, 255),
-                  t.name.c_str());
-      if (hit(x, x + w)) g_panel_request.store(t.first_page);
+      dl->AddText(g_font, size, ImVec2(x + (w - tw) * 0.5f, (y0 + y1 - size) * 0.5f - 1.0f * k),
+                  current ? IM_COL32(255, 255, 255, 255) : IM_COL32(165, 172, 178, 255), t.name.c_str());
+      if (Hit(io, x, x + w, y0, y1)) g_panel_request.store(t.first_page);
       x += w + gap;
     }
-    badge(x, "RB");
-    if (hit(x, x + badge_w)) g_panel_request.store((page + 1) % pages);
   }
 };
 std::unique_ptr<TabStrip> g_tab_strip;
@@ -2099,6 +2341,53 @@ std::string PageTitle(int page) {
 
 RowView Row(int page, int row) {
   RowView view;
+  if (int which = 0; ModRow(page, row, &which)) {
+    const bool all = realsteel::mods::ModsOn();
+    view.active = true;
+    view.count = 2;
+    view.wrap = true;
+    if (which == kUseMods) {
+      view.label = "USE MODS";
+      view.index = all ? 1 : 0;
+      view.value = all ? "ON" : "OFF";
+      view.help = realsteel::mods::ModChangesWait() ? "Restart the game to apply your changes." : kUseModsHelp;
+      return view;
+    }
+    if (which == kNoMods) {
+      view.count = 0;
+      view.label = "NONE INSTALLED";
+      view.help = kNoModsHelp;
+      return view;
+    }
+    const std::vector<realsteel::mods::ModEntry> list = realsteel::mods::ModList();
+    if (which >= int(list.size())) return RowView();
+    const realsteel::mods::ModEntry& m = list[size_t(which)];
+    view.label = m.name;
+    const std::vector<realsteel::mods::ModPlan> plans = realsteel::mods::PlansFor(m);
+    const realsteel::mods::ModPlan plan = realsteel::mods::PlanOf(m);
+    view.count = uint32_t(plans.size());
+    view.index = uint32_t(std::find(plans.begin(), plans.end(), plan) - plans.begin());
+    if (view.index >= view.count) view.index = 0;
+    view.wrap = view.count <= 2;   // REMOVE is not one press away from OFF
+    view.help = ModHelp(m);
+    if (view.help.size() > 96) view.help = view.help.substr(0, 93) + "...";
+    if (m.kind.empty()) {   // nothing to switch
+      view.count = 0;
+      view.index = 0;
+      view.value = "NOT A MOD";
+    } else if (plan != realsteel::mods::ModPlan::kOn && all) {
+      view.value = PlanName(plan, m.gone);
+      if (plan == realsteel::mods::ModPlan::kOff && m.was_on) view.help = "Restart the game to apply your changes.";
+    } else if (!all) {
+      view.value = "OFF";
+    } else if (!m.problem.empty()) {
+      view.value = m.gone ? "GONE" : "NOT LOADED";
+    } else {
+      view.value = m.clash.empty() && m.fighter_clash.empty() ? "ON" : "ON - ID CLASH";
+      if (!m.was_on) view.help = "Restart the game to apply your changes.";
+    }
+    return view;
+  }
   const Setting* s = NativeSetting(page, row);
   if (s == nullptr) return view;
   view.active = true;
@@ -2175,6 +2464,17 @@ RowView Row(int page, int row) {
 }
 
 void Change(int page, int row, uint32_t index) {
+  if (int which = 0; ModRow(page, row, &which)) {
+    if (which == kUseMods) {
+      realsteel::mods::SwitchMods(index != 0);
+      return;
+    }
+    const std::vector<realsteel::mods::ModEntry> list = realsteel::mods::ModList();
+    if (which < 0 || which >= int(list.size())) return;
+    const std::vector<realsteel::mods::ModPlan> plans = realsteel::mods::PlansFor(list[size_t(which)]);
+    if (index < plans.size()) realsteel::mods::SetPlan(list[size_t(which)].folder, plans[index]);
+    return;
+  }
   const Setting* s = NativeSetting(page, row);
   if (s == nullptr || s->cvar[0] == 0) return;
   switch (s->kind) {
@@ -2223,6 +2523,7 @@ void Press(int page, int row, int direction) {
 void ResetPage(int page) {
   const auto& pages = NativePages();
   if (page < 1 || page > int(pages.size())) return;
+  for (int row = 0; row < int(pages[size_t(page - 1)].mods.size()); ++row) Change(page, row, 1);
   for (const Setting* s : pages[size_t(page - 1)].rows) {
     if (s->cvar[0] == 0 || s->kind == Kind::kInfo || s->kind == Kind::kAction || s->kind == Kind::kText) {
       continue;
@@ -2239,7 +2540,8 @@ namespace {
 struct AchievementLine {
   std::string label, help;
   uint32_t gamerscore = 0;
-  bool unlocked = false;
+  bool unlocked = false, own = false;
+  int done = 0, wanted = 1;
 };
 std::vector<AchievementLine> AchievementLines() {
   std::vector<AchievementLine> out;
@@ -2255,6 +2557,7 @@ std::vector<AchievementLine> AchievementLines() {
     line.help = line.unlocked || a.unachieved_description.empty() ? a.description : a.unachieved_description;
     out.push_back(std::move(line));
   }
+  for (const auto& a : realsteel::achievements::List()) out.push_back({Upper(a.label), a.description, 0, a.unlocked, true, a.done, a.wanted});
   return out;
 }
 }  // namespace
@@ -2286,7 +2589,9 @@ RowView AchievementRow(int page, int row) {
   const AchievementLine& l = lines[i];
   view.active = true;
   view.label = l.label;
-  view.value = (l.unlocked ? "UNLOCKED  " : "LOCKED  ") + std::to_string(l.gamerscore) + "G";
+  view.value = l.unlocked ? "UNLOCKED" : "LOCKED";
+  if (l.wanted > 1 && !l.unlocked) view.value = std::to_string(l.done) + "/" + std::to_string(l.wanted);
+  if (!l.own) view.value += "  " + std::to_string(l.gamerscore) + "G";
   view.help = l.help;
   if (view.help.size() > 96) view.help = view.help.substr(0, 93) + "...";
   return view;

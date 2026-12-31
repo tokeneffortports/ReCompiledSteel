@@ -122,6 +122,14 @@ void StartInstall(Window& w) {
   if (!addons.empty()) plan.addons = AddonsIn(fs::path(addons));
   plan.dest = w.args.dest.empty() ? ProgramDir() : w.args.dest;
   plan.user_root = w.args.user_root;
+  if (!addons.empty() && plan.addons.empty()) {
+    MessageBoxW(w.hwnd,
+                (L"No Real Steel add-ons were found in\n" + addons +
+                 L"\n\nPick the folder with the add-on packages as copied from your console (unzip them first if "
+                 L"they are in archives), or empty the box to install without add-ons.").c_str(),
+                L"ReCompiled Steel setup", MB_OK | MB_ICONINFORMATION);
+    return;
+  }
   if (plan.game.empty()) {
     MessageBoxW(w.hwnd, L"Choose the game package first (Browse... next to \"Game package\").",
                 L"ReCompiled Steel setup", MB_OK | MB_ICONINFORMATION);
@@ -175,8 +183,13 @@ void StartImport(Window& w) {
   }
   std::wstring names;
   for (const std::string& n : found.fighters) names += L"\n  " + Wide(n);
+  if (!found.arenas.empty()) names += L"\n\nand an arena:\n  " + Wide(found.arenas[0]);
   const std::wstring question = L"Found " + Wide(found.game) + L" with " + std::to_wstring(found.fighters.size()) +
-                                L" fighter(s):" + names + L"\n\nImport them? They appear in character select.";
+                                L" fighter(s):" + names + L"\n\nImport them? The fighters appear in character select" +
+                                (found.arenas.empty() ? L"." : L", the arena in local multiplayer (RB on the versus screen).") +
+                                (ModAddonInstalled(w.args.user_root) ? L"" :
+                                 L"\n\nNote: they need one of Real Steel's later add-ons (REAL STEEL Add-on 19 or newer), and none "
+                                 L"is installed yet. Until you install one with this setup, the game leaves the fighters out.");
   if (MessageBoxW(w.hwnd, question.c_str(), L"ReCompiled Steel setup", MB_YESNO | MB_ICONQUESTION) != IDYES) {
     SetWindowTextW(w.status, L"");
     return;
@@ -210,7 +223,13 @@ void ScanInto(Window& w, const std::wstring& folder) {
   const Scan found = ScanFolder(fs::path(folder));
   if (!found.game.empty()) SetWindowTextW(w.game, found.game.c_str());
   if (!found.update.empty()) SetWindowTextW(w.update, found.update.c_str());
-  if (!found.addons.empty()) SetWindowTextW(w.addons, found.addons.front().parent_path().c_str());
+  if (!found.addons.empty()) {
+    // their folder; the folder looked through when they are in several
+    fs::path in = found.addons.front().parent_path();
+    for (const fs::path& a : found.addons)
+      if (a.parent_path() != in) in = fs::path(folder);
+    SetWindowTextW(w.addons, in.c_str());
+  }
   wchar_t text[256];
   std::swprintf(text, 256, L"Found: %s, %s, %zu add-on package(s)%s.",
                 found.game.empty() ? L"no game package" : L"the game",
@@ -274,8 +293,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetBusy(*w, false);
         if (wp != 0 && w->importing) {
           SendMessageW(w->progress, PBM_SETPOS, 100, 0);
-          SetWindowTextW(w->status, L"Done. The fighters are in character select the next time the game starts.");
-          MessageBoxW(hwnd, L"The fighters are imported.\n\nThey are in character select the next time you start the game.",
+          const bool ready = ModAddonInstalled(w->args.user_root);
+          SetWindowTextW(w->status, ready ? L"Done. The fighters are in character select the next time the game starts."
+                                          : L"Imported, but a Real Steel add-on they need is missing.");
+          MessageBoxW(hwnd,
+                      ready ? L"The fighters are imported.\n\nThey are in character select the next time you start the game."
+                            : L"The fighters are imported, but they need one of Real Steel's later add-ons (REAL STEEL Add-on 19 "
+                              L"or newer), and none is installed.\n\nPick your add-on folder in this window and press Install; until then the "
+                              L"game leaves the fighters out.",
                       L"ReCompiled Steel setup", MB_OK | MB_ICONINFORMATION);
         } else if (wp != 0) {
           SendMessageW(w->progress, PBM_SETPOS, 100, 0);

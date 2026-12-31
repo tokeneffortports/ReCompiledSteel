@@ -1,6 +1,8 @@
 # Robot mods
 
-(For new places to fight in, see [arenas.md](arenas.md).)
+(New places to fight in: [arenas.md](arenas.md). New moves:
+[moves.md](moves.md). Leagues: [leagues.md](leagues.md). Achievements for any
+mod: [achievements.md](achievements.md).)
 
 The game loads extra robots from a folder called **`mods`** next to the game
 executable, one sub-folder per robot. It installs them by itself each time it
@@ -21,21 +23,47 @@ ReCompiledSteel\
    longer while the game builds and installs the robot.
 3. **Assembly Mode → your robot → Customize**: the new parts are in each list
    (Head, Body, Arms, Fists, Legs), named after the robot. Buy them in the
-   shop if they are not yours yet, equip them and save.
+   shop if they are not yours yet, equip them and save. Many robots are also
+   **fighters of their own**: pick them in character select, next to Atom and
+   the others.
 
-- The official add-ons must be installed (mods are added on top of the newest
-  add-on pack). A robot that cannot be loaded - no add-ons, a base set
-  (`based_on`) the game does not know or whose add-on files are missing, a
-  model with a problem - is left out, and the game says which and why in a
-  message at the bottom of the screen after it starts (and in its log).
-- To remove a robot, delete its folder. A saved robot still wearing its parts
-  shows plain white stand-in parts until you equip something else. When no
-  saved robot uses a removed mod any more, the game forgets it.
+- One of the game's later official add-ons must be installed: **REAL STEEL
+  Add-on 19 or newer** (mods are added on top of the newest one).
+- A robot that cannot be loaded - no such add-on, a base set (`based_on`) the
+  game does not know or whose add-on files are missing, a model with a
+  problem - is left out, and the game says which and why in a message at the
+  bottom of the screen after it starts (and in its log).
+- To switch a robot off or remove it, use the Mods page (below). Deleting its
+  folder works too: a saved robot wearing its parts then looks like the set
+  they are based on, and the page offers to clean up the rest.
 - Online, players only see each other's matches when they have the same mods
   installed. The MULTIPLAYER panel lists which mods are missing on which side.
 - To update a mod, overwrite its files. The game notices the change and
   reinstalls it. Keep the `name` in `robot.txt` the same: a renamed robot is a
   new robot.
+
+## The Mods page
+
+**Help and Options → Game Options**, then **LB**: the last pages list your
+mods, sorted into robots, parts, moves, arenas and leagues. The line at the bottom says
+what the mod under the cursor is, its id, and what the chosen value does.
+Changes apply at the next start.
+
+| Value | What happens |
+| --- | --- |
+| ON / OFF | Off leaves the folder where it is. Robots wearing the parts look like the standard set until you switch it on again |
+| NEW ID | Moves the mod to a free id, for when two mods ask for the same one |
+| AUTHOR'S ID | Back to the id the mod came with |
+| REMOVE | Robots wearing its parts get the standard ones, robots with the move get one of the game's, and the id is free again. The folder goes to `mods_removed`, next to your saves, so you can still change your mind |
+| NOT LOADED | Something is wrong with it, the bottom line says what |
+| ON - ID CLASH | Another mod has the same id. It works with another one for now |
+| GONE | You deleted the folder, but your save still has its parts. REMOVE cleans that up |
+
+**USE MODS** at the top switches all of them off at once, to see whether a
+problem comes from a mod.
+
+Whenever an id change or a removal touches a save, the game first puts a copy
+of the save into `mods_backups`, next to your saves.
 
 ## Making a robot
 
@@ -78,6 +106,7 @@ MyRobot\
   <part>_glow.png           glow mask (white glows), optional
   <part>_normal.png, _gloss.png, _ao.png    optional
   skeleton_scale.txt        one number, the robot's size, optional
+  icon.png                  its picture in character select, optional
 ```
 
 **Coordinates.** Each part has its own space. Reshape a part in place; don't
@@ -117,8 +146,70 @@ so flat colours survive best.
 ```
 name = MY ROBOT        # what the parts are called (letters and spaces, up to 14)
 based_on = KOGA        # skeleton and starting stats, see Skeletons (default BASENJA)
-id = 512               # optional, see Part numbers
+id = 512               # see Ids
+author = YOUR NAME     # optional, shown on the Mods page
+version = 1.0          # optional, shown on the Mods page
 ```
+
+### A fighter of its own
+
+One more line puts the whole robot into character select, with its own name,
+picture and stats:
+
+```
+fighter = yes
+```
+
+Players can fight with it right away, without buying parts first. The parts are
+in the garage as well. These lines are optional:
+
+```
+fighter = 12                # its fighter id instead of "yes", see Ids
+full_name = THE MIGHTY ONE  # name in select and fights, up to 31 letters (default: name)
+title = PRIDE OF THE DOCKS  # shown when it enters the ring, up to 47 letters
+height = 8'2.5              # the height shown, feet and inches (default 7'9)
+lights = 40E080             # colour of the parts painted in _glow.png (default 91EBFF)
+sort = 40                   # place in character select (default: at the end)
+```
+
+- **Picture.** Without one the game draws the robot's head and shoulders itself.
+  For your own, add `icon.png` (8 bits per channel, any size from 256 x 256 up).
+  The middle of it is shown in the game's frame; where it is transparent, the
+  frame's blue or red shows.
+- **Height** is only the number on the screen. The real size comes from the
+  skeleton and `skeleton_scale.txt`.
+- **Style and moves.** A fighter boxes like Atom unless you say otherwise:
+
+  ```
+  style = ZEUS                        # boxes like this robot of the game
+  moves = BLACK FLASH, , DODGE THIS   # its tech moves, up to four
+  ```
+
+  `style` takes the punches, combos, blocks, stance and tech moves of any robot
+  of the game or its add-ons, by the name shown in character select. `moves`
+  then replaces the four tech moves: mods' moves (see [moves.md](moves.md)) and
+  the game's own by name, in the order RB + B, A, X, Y. A place left empty, or a
+  move that is not installed, stays as the style has it.
+- **Strength** comes from the parts (Stats, below). To set the figures of the
+  whole robot as character select shows them, add a `[feel]` section. It counts
+  whenever all seven parts are worn together:
+
+```
+[feel]
+core_hp = 3400
+power_charge = 1600
+attack = 2700
+defense = 2500
+resilience = 6          # this and the rest: 1 to 10
+damage_recovery = 5
+power_recovery = 6
+punch_speed = 6
+movement_speed = 5
+mobility = 6
+```
+
+Atom's battle rating is about 2250, the strongest robots of the game reach
+about 6000. The game has room for 80 more fighters at a time.
 
 ### Stats
 
@@ -196,23 +287,74 @@ own robot on its skeleton, front and side.
 | SHOGUN | 12.2 | 5.3 | 5.3 | 1.0 | 4.3 | [view](skeletons/SHOGUN.png) |
 | ZELEZO | 13.1 | 5.1 | 5.5 | 3.5 | 4.5 | [view](skeletons/ZELEZO.png) |
 
-### Part numbers
+### Ids
 
-Each robot owns a number from 0 to 959 that fixes its parts' numbers in the
-game. By default it comes from the robot's name, so the same mod gets the same
-numbers on every machine. To rule out a clash with another robot whose name
-happens to hash alike, claim a number with `id = <number>` in `robot.txt` and
-add it to the list below with a pull request. Never reuse a published number.
-If two installed robots claim the same number, the first one (alphabetically)
-keeps it, and the game logs the clash.
+Every mod has an id. Saves and online matches refer to a mod by it, so it has
+to be the same on every machine and must not change once people use your mod.
+Write it into the mod's text file:
+
+```
+id = 512
+```
+
+| Kind | File | Ids |
+| --- | --- | --- |
+| Robot parts | `robot.txt` | 0 to 959 |
+| Fighters | `robot.txt`, `fighter = 12` | 1 to 150 |
+| Moves | `move.txt` | 0 to 472 |
+| Arenas | `arena.txt` | 1 to 9 |
+| Leagues | `league.txt` | 1 to 6 |
+
+Each kind has its own row of ids: a move and a robot can both be 200. There are
+only nine arena ids and six for leagues, so clashes are normal there and do no
+harm.
+
+1. Pick an id that is not in the lists below.
+2. Add your mod to the list with a pull request. Never take a published id.
+
+Without an `id` the game works one out from the mod's name. That is fine while
+you are trying things, but two names can end up at the same id.
+
+If two installed mods ask for the same id, the first one (alphabetically) keeps
+it, the other gets a free one, and the Mods page shows the clash. Online, both
+players need the same ids: after NEW ID, the other player has to do the same.
+
+**Robot parts**
 
 | ID | Robot | Based on | Where to get it |
 | --- | --- | --- | --- |
+| 351 | VESSEL | CHROMIUM | the ReCompiled Steel mods download (release page) |
+| 412 | BLACK MAMBA | NECTRON | the ReCompiled Steel mods download (release page) |
 | 606 | ANGLER | BOULDER | the ReCompiled Steel mods download (release page) |
 | 773 | QUILLBACK | KOGA | the ReCompiled Steel mods download (release page) |
 
+**Fighters**
+
+| ID | Fighter | Where to get it |
+| --- | --- | --- |
+| 1 | ANGLER | the ReCompiled Steel mods download (release page) |
+| 2 | QUILLBACK | the ReCompiled Steel mods download (release page) |
+| 3 | VESSEL | the ReCompiled Steel mods download (release page) |
+| 4 | BLACK MAMBA | the ReCompiled Steel mods download (release page) |
+
+**Moves**
+
+| ID | Move | Where to get it |
+| --- | --- | --- |
+| 200 | DODGE THIS | comes with the game |
+| 336 | FIVE POINT CORE EXPLODER | comes with the game |
+| 337 | BLACK FLASH | comes with the game |
+
+**Leagues**
+
+| ID | League | Where to get it |
+| --- | --- | --- |
+| 3 | NEW BLOOD LEAGUE | the ReCompiled Steel mods download (release page) |
+
 ### Limits
 
-A mod can't change the skeleton or the animations, or add moves or opponents.
+A robot mod can't change the skeleton or the animations. To make it an opponent
+in single player, give it a league, see [leagues.md](leagues.md). At most 80 mod fighters fit into character select.
+New moves are mods of their own, see [moves.md](moves.md).
 Each group moves rigidly with its bone, so there is no smooth bending at the
 joints.

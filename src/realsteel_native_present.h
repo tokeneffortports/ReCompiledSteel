@@ -8,9 +8,20 @@
 // the xenos plugin keeps running alongside during bring-up.
 #pragma once
 
+#include <cstdint>
+
 namespace realsteel::native_present {
 // Any thread: the next presented frame is written to screenshots/ as PNG.
 void RequestScreenshot();
+// Any thread: the picture goes dark at once (0 to 1; bright spots stay lit)
+// and comes back over this many milliseconds. A move's black flash.
+void Darken(float depth, uint32_t milliseconds);
+// The impact effect of a move mod (docs/moves.md). Places are 0 to 1 of the
+// picture, game thread or any other. |colour| is rrggbb, |strength| 0 to 1.
+void Impact(float x, float y, float strength, uint32_t milliseconds, uint32_t colour);
+void PrepareImpact();                              // a move that has one is loaded
+void ImpactAt(float x, float y);                   // the blow has moved
+void Closeup(float x, float y, float zoom);        // to be repeated every tick, ends by itself
 // The guest memory base once the game runs (nullptr before).
 unsigned char* GuestBase();
 }  // namespace realsteel::native_present

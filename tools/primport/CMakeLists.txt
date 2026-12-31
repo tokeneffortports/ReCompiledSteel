@@ -11,6 +11,7 @@ set(RS_PRIMPORT_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/primport_model.cpp
     ${CMAKE_CURRENT_LIST_DIR}/primport_icons.cpp
     ${CMAKE_CURRENT_LIST_DIR}/primport_motion.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/primport_arena.cpp
     ${CMAKE_CURRENT_LIST_DIR}/primport.cpp)
 
 add_executable(rs_primport ${CMAKE_CURRENT_LIST_DIR}/cli.cpp ${RS_PRIMPORT_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/../setup/stfs.cpp)

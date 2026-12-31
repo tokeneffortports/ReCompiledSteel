@@ -63,7 +63,8 @@ def extract_templates(game, root, base, out_dir):
 def read_robot_txt(path):
     values = {}
     for line in open(path, encoding='utf-8', errors='replace'):
-        if '=' in line and not line.strip().startswith('#'):
+        line = line.split('#')[0]
+        if '=' in line:
             key, value = line.split('=', 1)
             values[key.strip().lower()] = value.strip()
     return values
@@ -106,6 +107,7 @@ def main():
         robot_folder.export(templates, folder)
         with open(os.path.join(folder, 'robot.txt'), 'w', newline='\n') as f:
             f.write('name = %s\nbased_on = %s\n' % (name, based_on))
+            f.write('fighter = yes        # in character select too, not only as parts for the garage\n')
         print('started %s (%s, based on %s): reshape and repaint it, then run make_mod.py on it' % (folder, name, based_on))
         return
     if not folder or not os.path.isfile(os.path.join(folder, 'robot.txt')):

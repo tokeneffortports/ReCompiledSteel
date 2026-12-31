@@ -160,21 +160,68 @@ within 500 of each other. Each one keeps its own balance of health, power,
 attack, defence and speed, so a fast robot is still the fast one. It is off
 until you turn it on, and saved robots are never changed.
 
+### New tech moves
+
+Three moves made for this project come with the game. Give them to a robot of
+your own under **Customize > Profile > Tech Moves**:
+
+- **BLACK FLASH** lands twice, and fills your stamina past full. Land it again
+  within five seconds and it stacks, up to five times, faster and harder each
+  time. Miss while you're stacking and you are left empty and stunned.
+- **FIVE POINT CORE EXPLODER** is five strikes. If the first one lands, the other
+  robot is stunned for the rest. If it doesn't, it costs you most of your
+  stamina.
+- **DODGE THIS** goes straight through a guard. It has to be dodged.
+
+<p align="center">
+<img src="docs/images/black-flash.jpg" alt="VESSEL landing BLACK FLASH on BLACK MAMBA" width="70%">
+</p>
+
+BLACK FLASH uses strong flashes; **Reduce flashes** in the Graphics settings
+softens them. Making your own moves, in Blender or by changing one of the
+game's: [docs/moves.md](docs/moves.md).
+
+### Mods
+
+A mod is a folder in `mods/`. Robots, arenas, tech moves and leagues all work
+that way, and any of them can bring achievements. The **Mods** pages in the
+game's options list what you have, switch each one on or off, say why one didn't
+load, and remove it properly: saved robots wearing its parts get standard ones,
+after a backup of your save. Every mod can have a fixed id, so everyone's copy
+matches online; when two mods want the same one, the page moves one to a free
+id.
+
+| Make | Guide |
+| --- | --- |
+| Robots, and fighters for character select | [docs/modding.md](docs/modding.md) |
+| Arenas | [docs/arenas.md](docs/arenas.md) |
+| Tech moves | [docs/moves.md](docs/moves.md) |
+| Leagues | [docs/leagues.md](docs/leagues.md) |
+| Achievements | [docs/achievements.md](docs/achievements.md) |
+
 ### Robot mods
 
 Drop a robot folder into `mods/` and its parts are in the garage. A mod can
 have its own models, textures, name, stats and price, built on any of the 24
 stock skeletons. The game builds each robot itself when it starts, from your
 own copy of the game, so a mod is just its models and pictures: no game data,
-nothing to run. If a robot can't be loaded (missing add-ons, a model with a
-problem) the game says which and why. When no saved robot uses a removed mod
-any more, the game cleans it up. Making one: [docs/modding.md](docs/modding.md).
+nothing to run. It can also be a fighter of its own in character select, with
+its own picture, fighting style, stats and moves. Mod robots need one of the
+game's later add-ons, **REAL STEEL Add-on 19 or newer**. If one can't be loaded
+the game says which and why.
 
-Two new robots made for this project come with every release as a separate,
-optional download (**ReCompiledSteel-mods-….zip**, public domain): **ANGLER**,
-a deep-sea salvage diving suit with an anglerfish lure, and **QUILLBACK**, a
-spiked speedster with seven glowing gems caged in its waist. Both light up in
-the glow colour you pick.
+Four robots made for this project come with every release as a separate,
+optional download (**ReCompiledSteel-mods-….zip**, public domain):
+
+- **ANGLER**, a deep-sea salvage diving suit with an anglerfish lure
+- **QUILLBACK**, a spiked speedster with seven glowing gems caged in its waist
+- **BLACK MAMBA**, tall, black and gold, and quick to strike
+- **VESSEL**, light and scrappy, and very hard to put down
+
+The download also has the **NEW BLOOD LEAGUE**: all four in a row, VESSEL last,
+under **Match Modes > Downloaded Stages**.
+
+<img src="docs/images/new-blood.jpg" alt="VESSEL against BLACK MAMBA in local multiplayer" width="70%">
 
 <img src="docs/images/new-robots.jpg" alt="ANGLER against QUILLBACK in local multiplayer" width="70%">
 

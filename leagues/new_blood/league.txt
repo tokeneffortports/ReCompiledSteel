@@ -1,0 +1,10 @@
+name = NEW BLOOD LEAGUE
+author = ReCompiled Steel
+id = 3
+arena = THE OLD ZOO
+prize = 80000
+
+opponent = ANGLER, 174
+opponent = QUILLBACK, 164
+opponent = BLACK MAMBA, 176
+opponent = VESSEL, 194

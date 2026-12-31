@@ -12,6 +12,7 @@ set(RS_SETUP_SOURCES stfs.cpp install.cpp setup_common.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../primport/primport_model.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../primport/primport_icons.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../primport/primport_motion.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../primport/primport_arena.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../primport/primport.cpp)
 if(WIN32)
     add_executable(realsteel_setup WIN32 ${RS_SETUP_SOURCES} setup_win.cpp)

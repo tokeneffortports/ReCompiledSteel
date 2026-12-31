@@ -277,22 +277,15 @@ std::vector<fs::path> AddonsIn(const fs::path& dir) {
     out.push_back(dir);
     return out;
   }
-  if (IsUnpackedAddon(dir)) {
-    out.push_back(dir);
-    return out;
-  }
-  for (fs::directory_iterator it(dir, ec), end; it != end; it.increment(ec)) {
-    if (ec) break;
-    if (it->is_directory(ec)) {
-      if (IsUnpackedAddon(it->path())) out.push_back(it->path());
-      continue;
-    }
-    if (!it->is_regular_file(ec)) continue;
-    const stfs::Identity id = stfs::Identify(it->path());
-    if (IsTitle(id) && id.content_type == kTypeAddon) out.push_back(it->path());
-  }
-  OneOfEach(&out);
-  return out;
+  return ScanFolder(dir).addons;   // also in folders inside it, however deep
+}
+
+bool ModAddonInstalled(const fs::path& user_root) {
+  std::error_code ec;
+  const fs::path dir = (user_root.empty() ? DefaultUserRoot() : user_root) / "0000000000000000" / Hex8(kTitleId) / Hex8(kTypeAddon);
+  for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+    if (IsUnpackedAddon(it->path()) && fs::is_regular_file(it->path() / "pac" / "edit" / "DLC04_edit.pac", ec)) return true;
+  return false;
 }
 
 fs::path DefaultUserRoot() {

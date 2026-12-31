@@ -14,10 +14,15 @@
 // names it asks for.
 
 #include "generated/default_final/realsteel_init.h"
+#include "realsteel_achievements.h"
+#include "realsteel_mods_moves.h"
+#include "realsteel_mods_leagues.h"
+#include "realsteel_ui_text.h"
 #include "realsteel_mods_pack.h"
 #include "realsteel_robots.h"
 #include "realsteel_versus.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -37,6 +42,8 @@
 
 namespace realsteel::robots {
 extern thread_local uint32_t t_lab_body;   // robot lab: robot being worked out on this thread
+extern thread_local uint32_t t_lab_parts[8];
+void NoteList(uint8_t* base, uint32_t list, int robot, uint32_t fighter);
 }
 
 REXCVAR_DEFINE_BOOL(realsteel_dump_robots, false, "Real Steel",
@@ -92,11 +99,174 @@ extern "C" REX_FUNC(sub_820CAFE0) {
   REXLOG_INFO("[robots] entry for robot {} variant {}: '{}'", id / 100, id % 100, name);
 }
 
+// ---------------------------------------------------------------------------
+// Fighters beyond the game's own list (2026-12-31). The database is one block
+// of 175 slots (indices 50..224): 420-byte definitions, 132-byte move sets at
+// +0x11F1C and 88-byte part tables at +0x17958, found through an index -> slot
+// map; 225 is the index for "nobody". Indices from kFirstExtraRobot on have
+// the same three records in memory of our own, handed out by the getters.
+// ---------------------------------------------------------------------------
+namespace {
+constexpr uint32_t kDefinition = 420, kMoves = 132, kParts = 88;
+uint32_t g_extra = 0;   // the definitions, then the move sets, then the part tables
+
+// Where an extra fighter's record is (what: 0 definition, 1 moves, 2 parts); 0: not one.
+uint32_t ExtraRecord(uint32_t index, int what) {
+  using namespace realsteel::mods;
+  if (g_extra == 0 || !IsExtraRobot(index) || ExtraRobotRecords().count(int(index)) == 0) return 0;
+  const uint32_t at = index - uint32_t(kFirstExtraRobot), n = uint32_t(kExtraRobots);
+  if (what == 0) return g_extra + at * kDefinition;
+  return g_extra + n * kDefinition + (what == 1 ? at * kMoves : n * kMoves + at * kParts);
+}
+
+void FillExtraRobots(PPCContext& ctx, uint8_t* base) {
+  using namespace realsteel::mods;
+  if (ExtraRobotRecords().empty()) return;
+  if (g_extra == 0) {
+    const uint32_t size = uint32_t(kExtraRobots) * (kDefinition + kMoves + kParts);
+    g_extra = rex::system::kernel_memory()->SystemHeapAlloc(size);
+    if (g_extra == 0) return;
+    std::memset(base + g_extra, 0, size);
+  }
+  for (const auto& [index, records] : ExtraRobotRecords()) {
+    uint8_t* def = base + ExtraRecord(uint32_t(index), 0);
+    std::memcpy(def, records.definition.data(), kDefinition);
+    for (int at : {24, 26, 28, 398, 400}) std::swap(def[at], def[at + 1]);   // as sub_82407508 does
+    const uint32_t moves = ExtraRecord(uint32_t(index), 1);
+    std::memcpy(base + moves, records.moves.data(), kMoves);
+    PPCContext c = ctx;
+    c.r3.u64 = moves;
+    sub_820E5090(c, base);   // the same for a move set
+  }
+}
+
+// The tech moves a fighter's robot.txt asks for, put into its move set
+// (numbers 27..30) once the game has its list of moves.
+void ChooseMoves(PPCContext& ctx, uint8_t* base, uint32_t index, uint32_t set) {
+  static std::map<uint32_t, std::vector<uint32_t>> known;   // (the game's thread and the loader's)
+  static std::mutex m;
+  const std::vector<std::string>& names = realsteel::mods::FighterMoves(int(index));
+  if (names.empty()) return;
+  std::lock_guard<std::mutex> lock(m);
+  auto it = known.find(index);
+  if (it == known.end()) {
+    std::vector<uint32_t> acts;
+    std::string line;
+    for (const std::string& name : names) {
+      acts.push_back(name.empty() ? 0 : realsteel::mods::MoveNumber(ctx, base, name));
+      line += " " + name + "=" + std::to_string(acts.back());
+    }
+    if (REX_LOAD_U32(0x82476D54) == 0 || REX_LOAD_U32(REX_LOAD_U32(0x82476D54) + 4) == 0) return;   // too early
+    it = known.emplace(index, acts).first;
+    REXLOG_INFO("[robots] moves of fighter {}:{}", index, line);
+  }
+  for (uint32_t k = 0; k < it->second.size(); ++k)
+    if (it->second[k] != 0) REX_STORE_U16(set + (27 + k) * 2, uint16_t(it->second[k]));
+}
+}  // namespace
+
+extern "C" REX_FUNC(sub_821177D8) {   // index -> move set
+  if (const uint32_t own = ExtraRecord(ctx.r3.u32, 1)) {
+    ChooseMoves(ctx, base, ctx.r3.u32, own);
+    ctx.r3.u64 = own;
+    return;
+  }
+  __imp__sub_821177D8(ctx, base);
+}
+// Character select's pictures all load at start-up into pool 44 (4 MB), about
+// 76 KB a fighter, and the menus' into pool 16 (34 MB), which was full with 75
+// more fighters: with mod fighters both are made larger, and the block the
+// pools are cut from with them. Without any nothing changes.
+static uint32_t MorePictureMemory(uint32_t pool) {   // bytes, whole 64 KB pages
+  const uint32_t fighters = uint32_t(realsteel::mods::FullRobotIndices().size());
+  return (fighters * (pool == 16 ? 200u : 80u) * 1024u + 0xFFFFu) & ~0xFFFFu;
+}
+extern "C" REX_FUNC(sub_82112990) {   // (sizes by pool, KB), (pool, KB) pairs, how many
+  const uint32_t sizes = ctx.r3.u32, pairs = ctx.r4.u32;
+  __imp__sub_82112990(ctx, base);
+  constexpr uint32_t kStartPools = 0x8245AB20;
+  if (pairs != kStartPools) return;
+  for (uint32_t pool : {16u, 44u}) {
+    if (const uint32_t more = MorePictureMemory(pool)) {
+      const uint32_t had = REX_LOAD_U32(sizes + pool * 4);
+      REX_STORE_U32(sizes + pool * 4, had + more / 1024);
+      REXLOG_INFO("[memory] pool {}: {} KB instead of {} KB for the mods' fighters", pool, had + more / 1024, had);
+    }
+  }
+}
+extern "C" REX_FUNC(sub_82086258) {   // reserves the memory: +20 kept from the top, +24 the pools' block
+  if (const uint32_t more = MorePictureMemory(16) + MorePictureMemory(44)) {
+    const uint32_t setup = ctx.r3.u32;
+    REX_STORE_U32(setup + 20, REX_LOAD_U32(setup + 20) - more);
+    REX_STORE_U32(setup + 24, REX_LOAD_U32(setup + 24) + more);
+  }
+  __imp__sub_82086258(ctx, base);
+}
+// The game's memory is cut into pools of a fixed size at start-up. A request
+// that finds no room returns 0 and most callers then crash: say which pool.
+static void PoolIsFull(PPCContext& ctx, uint8_t* base, uint32_t units) {
+  static std::atomic<int> told{0};
+  if (told.fetch_add(1) >= 20) return;
+  PPCContext c = ctx;
+  sub_821EDB88(c, base);   // the thread's current pool
+  REXLOG_WARN("[memory] pool {} has no room for {} KB", c.r3.u32, units / 64);
+}
+extern "C" REX_FUNC(sub_821EF0B0) {   // r3 = size / 16
+  const uint32_t units = ctx.r3.u32;
+  __imp__sub_821EF0B0(ctx, base);
+  if (ctx.r3.u32 == 0) PoolIsFull(ctx, base, units);
+}
+extern "C" REX_FUNC(sub_821EDF58) {   // r3 = size
+  const uint32_t size = ctx.r3.u32;
+  __imp__sub_821EDF58(ctx, base);
+  if (ctx.r3.u32 == 0 && size != 0) PoolIsFull(ctx, base, size / 16);
+}
+extern "C" REX_FUNC(sub_82117900) {   // index -> part table
+  if (const uint32_t own = ExtraRecord(ctx.r3.u32, 2)) { ctx.r3.u64 = own; return; }
+  __imp__sub_82117900(ctx, base);
+}
+// Questions about an index; each compares it with 225 first. An extra fighter
+// answers like one of the game's from 100 on that is no add-on (+415 = 0).
+extern "C" REX_FUNC(sub_82090B60) {   // does it exist?
+  if (ExtraRecord(ctx.r3.u32, 0) != 0) { ctx.r3.u64 = 1; return; }
+  __imp__sub_82090B60(ctx, base);
+}
+extern "C" REX_FUNC(sub_82090C48) {   // its kind: 1 = a robot of the game
+  if (ExtraRecord(ctx.r3.u32, 0) != 0) { ctx.r3.u64 = 1; return; }
+  __imp__sub_82090C48(ctx, base);
+}
+extern "C" REX_FUNC(sub_82090D58) {   // made of parts?
+  if (const uint32_t own = ExtraRecord(ctx.r3.u32, 0)) { ctx.r3.u64 = base[own + 414] != 0; return; }
+  __imp__sub_82090D58(ctx, base);
+}
+extern "C" REX_FUNC(sub_82090DD0) {   // from the disc?
+  if (ExtraRecord(ctx.r3.u32, 0) != 0) { ctx.r3.u64 = 1; return; }
+  __imp__sub_82090DD0(ctx, base);
+}
+extern "C" REX_FUNC(sub_82090E20) {   // listed?
+  if (const uint32_t own = ExtraRecord(ctx.r3.u32, 0)) { ctx.r3.u64 = base[own + 392] == 1; return; }
+  __imp__sub_82090E20(ctx, base);
+}
+
+// "index < 225" in the select screens' own code (realsteel_overrides.toml,
+// after the compare): an extra fighter is somebody too.
+void RealSteelRobotKnown(PPCRegister& index, PPCCRRegister& cr) {
+  if (ExtraRecord(index.u32, 0) == 0) return;
+  cr.lt = 1;
+  cr.gt = cr.eq = 0;
+}
+
+extern "C" REX_FUNC(sub_8212DD68) {   // the move sets are read after the definitions
+  __imp__sub_8212DD68(ctx, base);
+  FillExtraRobots(ctx, base);
+}
+
 // Definition by robot index (r3) -> pointer: logs each distinct (caller,
 // index) pair once, to find the code that lists robots.
 extern "C" REX_FUNC(sub_82117868) {
   const uint32_t index = ctx.r3.u32, caller = static_cast<uint32_t>(ctx.lr);
-  __imp__sub_82117868(ctx, base);
+  if (const uint32_t own = ExtraRecord(index, 0)) ctx.r3.u64 = own;
+  else __imp__sub_82117868(ctx, base);
   if (!REXCVAR_GET(realsteel_dump_robots)) return;
   static std::mutex m;
   static std::set<uint64_t> seen;
@@ -148,6 +318,25 @@ extern "C" REX_FUNC(sub_82152C68) {
     REX_STORE_U32(list + 4 * (kept + 226), flag);
     ++kept;
   }
+  // the fighters beyond the game's own list, each at its place by sort key
+  for (const auto& [index, records] : realsteel::mods::ExtraRobotRecords()) {
+    const uint32_t own = ExtraRecord(uint32_t(index), 0);
+    if (own == 0 || base[own + 392] != 1 || kept >= 224 || realsteel::mods::FullRobotHidden(index)) continue;
+    const int key = int16_t(REX_LOAD_U16(own + 398));
+    int at = kept;
+    while (at > 0) {
+      PPCContext c = ctx;
+      c.r3.u64 = REX_LOAD_U32(list + 4 * at);
+      sub_82117868(c, base);
+      if (c.r3.u32 == 0 || int16_t(REX_LOAD_U16(c.r3.u32 + 398)) <= key) break;
+      REX_STORE_U32(list + 4 * (at + 1), REX_LOAD_U32(list + 4 * at));
+      REX_STORE_U32(list + 4 * (at + 226), REX_LOAD_U32(list + 4 * (at + 225)));
+      --at;
+    }
+    REX_STORE_U32(list + 4 * (at + 1), uint32_t(index));
+    REX_STORE_U32(list + 4 * (at + 226), 1);
+    ++kept;
+  }
   REX_STORE_U32(list, uint32_t(kept));
   if (REXCVAR_GET(realsteel_dump_robots)) {
     std::string order;
@@ -188,6 +377,7 @@ extern "C" REX_FUNC(sub_82407508) {
     start = end + 1;
   }
   __imp__sub_82407508(ctx, base);
+  FillExtraRobots(ctx, base);
 }
 
 // Part stat records: r3 = table object, r4 = group, r5 = slot, r6 = part id
@@ -227,6 +417,7 @@ extern "C" REX_FUNC(sub_820C7E40) {
   const uint32_t caller = static_cast<uint32_t>(ctx.lr), out = ctx.r4.u32, ids = ctx.r5.u32;
   // the robot the totals (sub_820C8998) that follow on this thread are for
   realsteel::robots::t_lab_body = REX_LOAD_U32(ids + 4);
+  for (uint32_t slot = 1; slot <= 7; ++slot) realsteel::robots::t_lab_parts[slot] = REX_LOAD_U32(ids + 4 * slot);
   __imp__sub_820C7E40(ctx, base);
   if (!REXCVAR_GET(realsteel_dump_robots)) return;
   std::string list;
@@ -261,6 +452,7 @@ extern "C" REX_FUNC(sub_820C7350) {
     }
     ctx.r3.u64 = 1;
   }
+  realsteel::robots::NoteList(base, out, int(robot), 0);
   if (!REXCVAR_GET(realsteel_dump_robots)) return;
   static std::mutex m;
   static std::set<uint32_t> seen;
@@ -279,15 +471,63 @@ extern "C" REX_FUNC(sub_820C8388) {
   // +80: robot index * 100 + colour variant (5202), or a garage robot (0..6)
   const uint32_t id = REX_LOAD_U32(fighter + 80), robot = id >= 100 ? id / 100 : id;
   uint32_t ids[11];
-  if (robot < 225 && realsteel::mods::FullRobotParts(int(robot), ids)) {
+  if (robot != 225 && realsteel::mods::FullRobotParts(int(robot), ids)) {
     for (int slot = 1; slot <= 10; ++slot) REX_STORE_U32(out + 4 * slot, slot <= 7 ? ids[slot] : 0);
     ctx.r3.u64 = 1;
   }
+  realsteel::achievements::PartsWorn(fighter, REX_LOAD_U32(out + 4));
+  realsteel::robots::NoteList(base, out, id >= 100 ? int(robot) : -1, fighter);
   if (REXCVAR_GET(realsteel_dump_robots)) {
     std::string list;
     for (int s = 0; s < 11; ++s) list += std::to_string(int32_t(REX_LOAD_U32(out + 4 * s))) + " ";
     REXLOG_INFO("[robots] fighter parts: robot {} -> {} (fighter {:#x})", robot, list, fighter);
   }
+}
+
+// The loadout with the paint by robot index (r4): what robots made of parts are
+// built from. Records: u8 parts, u16 index at +2, then a pointer to 68 bytes a
+// part (u16 id, u8 slot, at +20 four colours and the lights', the rest logos).
+// The game loads its own only; a mod's fighter gets FUSION's (65) with its own
+// parts, in white: their pictures have the colours.
+extern "C" REX_FUNC(sub_820E55C8) {
+  const uint32_t table = ctx.r3.u32, index = ctx.r4.u32, a = ctx.r5.u32, b = ctx.r6.u32;
+  if (REXCVAR_GET(realsteel_dump_robots)) REXLOG_INFO("[robots] loadout of {} asked by {:#x}", index, uint32_t(ctx.lr));
+  if (!realsteel::mods::FighterFromParts(int(index))) {
+    __imp__sub_820E55C8(ctx, base);
+    return;
+  }
+  constexpr uint32_t kHead = 8, kPart = 68, kParts = 10, kSize = kHead + kPart * kParts;
+  static std::mutex m;
+  static std::map<uint32_t, uint32_t> made;
+  std::lock_guard<std::mutex> lock(m);
+  uint32_t& own = made[index];
+  if (own == 0) {
+    ctx.r3.u64 = table, ctx.r4.u64 = 65, ctx.r5.u64 = a, ctx.r6.u64 = b;
+    __imp__sub_820E55C8(ctx, base);
+    const uint32_t like = ctx.r3.u32;
+    uint32_t ids[11];
+    if (like == 0 || base[like] != kParts || !realsteel::mods::FullRobotParts(int(index), ids)) {
+      REXLOG_WARN("[robots] no loadout for fighter {}", index);
+      ctx.r3.u64 = 0;
+      return;
+    }
+    own = rex::system::kernel_memory()->SystemHeapAlloc(kSize);
+    if (own == 0) return;
+    std::memcpy(base + own, base + like, kHead);
+    std::memcpy(base + own + kHead, base + REX_LOAD_U32(like + 4), kPart * kParts);
+    REX_STORE_U16(own + 2, uint16_t(index));
+    REX_STORE_U32(own + 4, own + kHead);
+    for (uint32_t k = 0; k < kParts; ++k) {
+      const uint32_t part = own + kHead + k * kPart, slot = base[part + 2];
+      if (slot < 1 || slot > 7) continue;
+      REX_STORE_U16(part, uint16_t(ids[slot]));
+      std::memset(base + part + 20, 0xFF, 16);
+      REX_STORE_U32(part + 36, 0xFF000000u | realsteel::mods::FighterLights(int(index)));
+      std::memset(base + part + 40, 0xFF, 28);
+    }
+    REXLOG_INFO("[robots] loadout of fighter {} made", index);
+  }
+  ctx.r3.u64 = own;
 }
 
 // Loadouts -> the 88-byte part tables (reads *(0x824AFD34) + 2052).
@@ -303,9 +543,10 @@ extern "C" REX_FUNC(sub_82118AB0) {
     const uint32_t atom = table + 0x17958 + slot_of(100) * 88;
     for (int index : realsteel::mods::FullRobotIndices()) {
       uint32_t ids[11];
-      const uint32_t slot = slot_of(index);
+      const uint32_t extra = ExtraRecord(uint32_t(index), 2);
+      const uint32_t slot = extra != 0 ? 0 : index < 225 ? slot_of(index) : 512;
       if (slot >= 225 || !realsteel::mods::FullRobotParts(index, ids)) continue;
-      const uint32_t own = table + 0x17958 + slot * 88;
+      const uint32_t own = extra != 0 ? extra : table + 0x17958 + slot * 88;
       std::memmove(base + own, base + atom, 88);
       for (int k = 1; k <= 7; ++k) REX_STORE_U16(own + k * 8, uint16_t(ids[k]));
       REXLOG_INFO("[robots] fight parts of robot {} (slot {}): {} {} {} {} {} {} {}", index, slot, ids[1], ids[2], ids[3], ids[4],
@@ -469,6 +710,34 @@ const std::vector<LabFeel>& LabFeels() {
 // Robot being worked out on this thread (its body part id), set by the
 // sub_820C7E40 hook.
 thread_local uint32_t t_lab_body = 0;
+thread_local uint32_t t_lab_parts[8] = {};   // its parts by slot, 1..7
+// Whose part list was asked for last on this thread, and what it was.
+thread_local int t_list_robot = -1;
+thread_local uint32_t t_list_fighter = 0, t_list_parts[8] = {};
+thread_local int t_ladder = -1;   // the stage record whose opponents are being listed
+
+// How strong the robot being worked out is as a league's opponent, percent.
+int LeagueStrength(uint8_t* base) {
+  if (t_list_robot < 0 || !std::equal(t_lab_parts + 1, t_lab_parts + 8, t_list_parts + 1)) return 100;
+  int record = t_ladder;
+  if (record < 0) {
+    // the list to choose the opponent from, the versus screen, the fight
+    constexpr uint32_t kWhat = 0x824B0268 + 688, kNet = 0x824B0260;   // the match: 12 = single player
+    const uint32_t what = REX_LOAD_U32(kWhat), net = REX_LOAD_U32(kNet);
+    if (net != 0 && REX_LOAD_U32(net + 29808 + 4) != 0) return 100;   // online
+    if (what != 12 && (what != 0 || t_list_fighter != 0)) return 100;
+    if (realsteel::versus::LocalMultiplayer()) return 100;
+    if (t_list_fighter != 0 && REX_LOAD_U32(t_list_fighter + 1284) != 1) return 100;
+    record = realsteel::ui_text::ChosenStage();
+  }
+  return record < 0 ? 100 : realsteel::mods::OpponentStrength(record, t_list_robot);
+}
+
+void NoteList(uint8_t* base, uint32_t list, int robot, uint32_t fighter) {
+  t_list_robot = robot;
+  t_list_fighter = fighter;
+  for (uint32_t slot = 1; slot <= 7; ++slot) t_list_parts[slot] = REX_LOAD_U32(list + 4 * slot);
+}
 
 // sub_820C8998 (r3 = tables, r4 = out) with the lab's values for a full robot.
 void LabTotals(PPCContext& ctx, uint8_t* base) {
@@ -479,13 +748,15 @@ void LabTotals(PPCContext& ctx, uint8_t* base) {
     std::lock_guard<std::mutex> lock(g_lab_mutex);
     LoadLabRobots();
     for (const auto& [i, r] : g_lab)
-      if (t_lab_body != 0 && r.ids[1] == t_lab_body) {
+      // all of them: a garage robot may wear just the body of a mod
+      if (t_lab_body != 0 && std::equal(r.ids + 1, r.ids + 8, t_lab_parts + 1)) {
         index = i;
         feel = r.feel;
       }
   }
   const bool equalise = realsteel::versus::Equalising();
-  if (index < 0 && !equalise) {
+  const int strength = LeagueStrength(base);
+  if (index < 0 && !equalise && strength == 100) {
     __imp__sub_820C8998(ctx, base);
     return;
   }
@@ -525,6 +796,8 @@ void LabTotals(PPCContext& ctx, uint8_t* base) {
     }
   };
   std::map<int, double> values(feel.begin(), feel.end());
+  if (strength != 100)
+    for (int stat : {0, 1, 2, 3}) values[stat] = (values.count(stat) ? values[stat] : game[stat]) * strength / 100;
   if (!values.empty()) apply(values);
   if (equalise) {
     auto rating = [&] {
@@ -682,6 +955,10 @@ extern "C" REX_FUNC(sub_820A9ED8) {
     const uint32_t dir = data + 0x1000 + REX_LOAD_U16(data + 0x1000);
     REXLOG_INFO("[robots] motion bank slot {}: {} motions", slot, REX_LOAD_U32(dir));
   }
+  if (data != 0 && slot <= 1) {
+    PPCContext c = saved;
+    realsteel::mods::MotionBankInstalled(c, base, manager, data, slot);
+  }
   if (slot != 0 || data == 0) return;
   const uint32_t ours = GuestCopy(base, realsteel::mods::FullRobotMotions(), g_robot_bank);
   if (ours == 0) return;
@@ -698,6 +975,10 @@ extern "C" REX_FUNC(sub_820A9F38) {
   const uint32_t manager = ctx.r3.u32, data = ctx.r4.u32, slot = ctx.r5.u32;
   const PPCContext saved = ctx;
   __imp__sub_820A9F38(ctx, base);
+  if (data != 0 && slot <= 1) {
+    PPCContext c = saved;
+    realsteel::mods::EventBankInstalled(c, base, manager, data, slot);
+  }
   if (slot != 0 || data == 0) return;
   const uint32_t ours = GuestCopy(base, realsteel::mods::FullRobotMotionEvents(), g_robot_events);
   if (ours == 0) return;
@@ -714,6 +995,7 @@ extern "C" REX_FUNC(sub_820A9F38) {
 thread_local int t_motion_robot = -1;
 
 extern "C" REX_FUNC(sub_820A9FA0) {
+  realsteel::mods::TryMovesNow(base);
   const uint32_t act = ctx.r4.u32, sub = ctx.r5.u32 & 0xFF, track = ctx.r6.u32 & 0xFF, caller = uint32_t(ctx.lr);
   // a full robot's own motion for this move (its motion_map.txt), if it has one
   uint32_t own = 0;
@@ -784,6 +1066,19 @@ extern "C" REX_FUNC(sub_820A98A0) {
   for (uint32_t off = 4; robot < 0 && off <= 4096 && off < state; off += 4) robot = RobotOfMotionObject(base, state - off);
   const int previous = t_motion_robot;
   t_motion_robot = robot;
+  // It then goes on by its rate (+12); a move that stacks plays faster.
+  const uint32_t rate = REX_LOAD_U32(state + 12);
+  const float speed = realsteel::mods::MoveSpeed(base, ctx.r4.u32);
+  if (speed != 1) REX_STORE_U32(state + 12, std::bit_cast<uint32_t>(std::bit_cast<float>(rate) * speed));
   __imp__sub_820A98A0(ctx, base);
+  if (speed != 1) REX_STORE_U32(state + 12, rate);
   t_motion_robot = previous;
+}
+
+// The list of a stage's opponents, with their ratings (r3 = the list).
+extern "C" REX_FUNC(__imp__sub_82166D80);
+extern "C" REX_FUNC(sub_82166D80) {
+  realsteel::robots::t_ladder = realsteel::ui_text::ChosenStage();
+  __imp__sub_82166D80(ctx, base);
+  realsteel::robots::t_ladder = -1;
 }

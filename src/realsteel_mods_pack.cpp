@@ -6,13 +6,19 @@
 // byte for byte what the Python writes (checked), apart from the catalog's
 // time stamp.
 
+#include "realsteel_achievements.h"
 #include "realsteel_mods_pack.h"
 
 #include "realsteel_archive.h"
 #include "realsteel_mods_arena.h"
+#include "realsteel_mods_leagues.h"
+#include "realsteel_mods_list.h"
+#include "realsteel_mods_moves.h"
 #include "realsteel_mods_build.h"
+#include "realsteel_mods_portrait.h"
 #include "realsteel_model.h"
 #include "realsteel_netplay.h"
+#include "realsteel_mods_ids.h"
 #include "realsteel_ui_text.h"
 
 #include <algorithm>
@@ -343,10 +349,18 @@ struct Robot {
   int wanted_index = -1;          // robot.txt "id = N": the index to use (0..959)
   bool from_source = false;       // models are made here from the folder's OBJ / PNG files
   std::string sig;                // this robot's part of the install signature
+  std::string folder;             // its folder's name (parts only: a fighter's number is dealt out in scan())
   // A full robot (kind = full): its own entry in character select, one
   // skinned body in a character pack (character.bin, made by an importer on
   // the player's machine), its own icons; its parts only carry its stats.
   bool full = false;
+  // A part set that is a fighter too ("fighter = yes"): built from its parts,
+  // like the opponents of the game's own leagues.
+  int fighter_index = -1;
+  bool from_parts = false;        // (the copy as_fighter() makes)
+  uint32_t lights = 0x91EBFF;     // lights = RRGGBB: the colour of a fighter's glow
+  int height = 0;                 // height = 8'2: in quarter inches (0: not given)
+  std::string style;              // style = NAME: fights like this robot of the game (default: Atom)
   int robot_index = -1;           // robot = N: index in the robot database (see kFullRobotSlots)
   int character = 0;              // character = N: character pack entry /EMD/<N><variant>
   std::string full_name, title, owner;
@@ -358,6 +372,27 @@ struct Robot {
   bool select = true;             // select = 0: not in character select (e.g. a stage-only boosted copy)
 };
 
+// "8'2", "8'2.25", "8 2" -> quarter inches; 0 when it is no height below 100 feet.
+int read_height(const std::string& text) {
+  int feet = 0;
+  double inches = 0;
+  std::string t = text;
+  for (char& c : t)
+    if (c == '\'' || c == '"') c = ' ';
+  if (std::sscanf(t.c_str(), "%d %lf", &feet, &inches) < 1 || inches < 0 || inches >= 12) return 0;
+  const int quarters = feet * 48 + int(inches * 4 + 0.5);
+  return feet >= 1 && feet < 100 ? quarters : 0;
+}
+
+Robot as_fighter(const Robot& r) {
+  Robot f = r;
+  f.full = f.from_parts = true;
+  f.robot_index = r.fighter_index;
+  f.character = 0;
+  if (f.height == 0) f.height = (7 * 12 + 9) * 4;
+  return f;
+}
+
 // Robot indices a full robot may use: 52..59 are kept for the importers this
 // port ships (Pacific Rim Jaegers 52-56, ...), the rest are free for others.
 // Indices the game does not load by itself are enabled by the hook in
@@ -367,8 +402,14 @@ bool full_robot_slot_ok(int index) {
          (index >= 126 && index <= 129) || (index >= 203 && index <= 219);
 }
 std::vector<int> g_full_robot_indices;
+// Together: with 86 character select was fine, from about 120 on it shows
+// wrong pictures (2026-12-31).
+constexpr int kMostFighters = 80;
+std::map<int, RobotRecords> g_extra_records;
+std::map<int, std::vector<std::string>> g_fighter_moves;
 std::set<uint32_t> g_full_robot_sort_keys;   // sort keys given to full robots in this build
 std::vector<int> g_full_robot_hidden;   // select = 0
+std::map<int, uint32_t> g_fighters_from_parts;   // robot index -> its lights
 std::map<int, std::vector<uint32_t>> g_full_robot_parts;   // robot index -> part ids of slots 1..10
 std::map<int, std::string> g_full_robot_names;
 std::map<int, fs::path> g_full_robot_folders;
@@ -382,6 +423,7 @@ struct CharacterPack {
   Bytes head;                                     // the first 0x4000 bytes
   std::string group;                              // "EMD "
   std::vector<std::pair<std::string, Bytes>> entries;
+  std::map<std::string, fs::path> files;           // entries that come from a file (their Bytes stay empty)
   Bytes trailer;
   std::vector<std::tuple<std::string, uint32_t, uint32_t>> placed;   // after save
 
@@ -403,42 +445,79 @@ struct CharacterPack {
     trailer.assign(d.begin() + std::min(d.size(), kDataStart + size_t(data_size)), d.end());
   }
 
-  void put(const std::string& name, Bytes blob) {
+  void put_file(const std::string& name, const fs::path& file) {
+    files[name] = file;
     for (auto& e : entries)
       if (e.first == name) {
-        e.second = std::move(blob);
+        e.second.clear();
         return;
       }
-    entries.emplace_back(name, std::move(blob));
+    entries.emplace_back(name, Bytes());
   }
 
+  // Bodies go from file to file, and one that several entries use (a robot's
+  // colours) is stored once: with many robots they would not fit in memory.
   void save(const fs::path& path) {
     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    Bytes directory, body;
+    placed.clear();
+    std::map<fs::path, std::pair<uint32_t, uint32_t>> stored;   // file -> sector, units
+    std::vector<std::pair<const Bytes*, fs::path>> order;
+    uint64_t sectors = 0;
+    for (auto& [name, blob] : entries) {
+      const auto f = files.find(name);
+      const bool from_file = f != files.end();
+      if (from_file) {
+        const auto known = stored.find(f->second);
+        if (known != stored.end()) {
+          placed.emplace_back(name, known->second.first, known->second.second);
+          continue;
+        }
+      }
+      const uint64_t size = from_file ? uint64_t(fs::file_size(f->second)) : uint64_t(blob.size());
+      const uint32_t sector = uint32_t(sectors), units = uint32_t((size + 0xFF) / 0x100);
+      placed.emplace_back(name, sector, units);
+      if (from_file) stored[f->second] = {sector, units};
+      order.emplace_back(from_file ? nullptr : &blob, from_file ? f->second : fs::path());
+      sectors += (size + 0x7FF) / 0x800;
+    }
+    if (sectors * 0x800 > 0x7FFF0000ull) throw Failure("the fighters together are larger than 2 GB");
+    Bytes directory;
     app(directory, group);
     app_le32(directory, 0x10000u | uint32_t(entries.size() * 4));
     app_le32(directory, 0);
-    placed.clear();
-    for (auto& [name, blob] : entries) {
-      Bytes raw = blob;
-      pad_to(raw, 0x100);
-      const uint32_t sector = uint32_t(body.size() / 0x800), units = uint32_t(raw.size() / 0x100);
+    for (const auto& [name, sector, units] : placed) {
       app(directory, name);
       app_le32(directory, sector);
       app_le32(directory, units);
-      placed.emplace_back(name, sector, units);
-      app(body, raw);
-      pad_to(body, 0x800);
     }
     if (0x800 + directory.size() > kDataStart) throw Failure("character pack directory too large");
     Bytes out = head;
     std::fill(out.begin() + 0x800, out.end(), 0);
     std::copy(directory.begin(), directory.end(), out.begin() + 0x800);
     put_le32(&out[4], uint32_t(directory.size()));
-    put_le32(&out[8], uint32_t(body.size()));
-    app(out, body);
-    app(out, trailer);
+    put_le32(&out[8], uint32_t(sectors * 0x800));
     write_file(path, out);
+    std::ofstream file(path, std::ios::binary | std::ios::app);
+    const std::vector<char> zeros(0x800, 0);
+    std::vector<char> chunk(1 << 20);
+    for (const auto& [bytes, from] : order) {
+      uint64_t size = 0;
+      if (bytes != nullptr) {
+        size = bytes->size();
+        file.write(reinterpret_cast<const char*>(bytes->data()), std::streamsize(size));
+      } else {
+        std::ifstream in(from, std::ios::binary);
+        while (in.read(chunk.data(), std::streamsize(chunk.size())) || in.gcount() > 0) {
+          file.write(chunk.data(), in.gcount());
+          size += uint64_t(in.gcount());
+        }
+        if (size != fs::file_size(from)) throw Failure("cannot read " + Utf8(from));
+      }
+      file.write(zeros.data(), std::streamsize((0x800 - size % 0x800) % 0x800));
+    }
+    file.write(reinterpret_cast<const char*>(trailer.data()), std::streamsize(trailer.size()));
+    file.close();
+    if (!file) throw Failure("cannot write " + Utf8(path) + " (is the disk full?)");
   }
 
   // Its section of an index file (8-character names: flag 0x1000).
@@ -477,6 +556,7 @@ struct SourcePackage {
   fs::path dir;
   uint32_t number = 0;
   uint32_t version = 0;
+  int installed = 0;   // add-ons found, usable or not
 };
 
 SourcePackage source_package(const fs::path& root) {
@@ -489,13 +569,14 @@ SourcePackage source_package(const fs::path& root) {
     std::ifstream in(e.path() / "info" / "catalog.dlc", std::ios::binary);
     char head[24] = {};
     if (!in.read(head, sizeof(head)) || std::string(head, 4) != "DLCC") continue;
+    ++best.installed;
     // it must hold the part archives the mod robots are added to
     if (!fs::is_regular_file(e.path() / "pac" / "misc.pac") || !fs::is_regular_file(e.path() / "pac" / "DLC.pac") ||
         !fs::is_regular_file(e.path() / "pac" / "edit" / (std::string(kFilePrefix) + "_edit.pac")))
       continue;
     const uint32_t number = uint8_t(head[8]), version = uint8_t(head[9]);
     if (best.dir.empty() || version > best.version || (version == best.version && number > best.number))
-      best = {e.path(), number, version};
+      best = {e.path(), number, version, best.installed};
   }
   return best;
 }
@@ -539,10 +620,28 @@ void put_text(Bytes& rec, size_t off, size_t len, const std::string& text) {
   for (size_t i = 0; i < len; ++i) rec[off + i] = i < text.size() && i + 1 < len ? uint8_t(text[i]) : 0;
 }
 
+// The robots of the game and the add-ons by the name shown (of two with one
+// name the later is the single-player one).
+std::map<std::string, int> stock_robots(Archive& chetc) {
+  std::map<std::string, int> names;
+  Node* dat = chetc.find("/CHAR/DAT");
+  if (dat == nullptr) return names;
+  for (const auto& child : dat->children) {
+    const int index = int(std::strtol(child->name.c_str(), nullptr, 16));
+    if (child->data.size() < 424 || index < 50 || index > 224) continue;
+    std::string name;
+    for (size_t i = 34; i < 66 && child->data[i] != 0; ++i) name.push_back(char(std::toupper(child->data[i])));
+    if (name.size() < 2 || name.find('_') != std::string::npos || name.rfind("DLC ", 0) == 0) continue;
+    auto it = names.find(name);
+    if (it == names.end() || it->second < index) names[name] = index;
+  }
+  return names;
+}
+
 // The full robot's database records (chEtc.pac /CHAR/DAT and /CHAR/PRO:
 // 4-byte head + 420-byte definition, little-endian in the file; 132-byte
 // move set), copied from Atom's character-select entry (robot 100).
-//   +28 u16 index, +30 name, +98 title, +292 owner, +392 1 = listed,
+//   +24 u16 size, +26 u16 width, +28 u16 index, +30 name, +98 title, +292 owner, +392 1 = listed,
 //   +398 u16 sort key, +400 index, +412 character pack, +414 0 = one body
 //   (not parts), +415 2 = add-on type without an ownership check (indices
 //   below 100 are listed only as add-on robots), +416 0 = shown in select.
@@ -588,9 +687,19 @@ void add_full_robot_records(Archive& chetc, const Robot& robot) {
     put_le16(&rec[b + 398], key);
     g_full_robot_sort_keys.insert(key);
   }
-  rec[b + 400] = uint8_t(robot.robot_index);
-  rec[b + 412] = uint8_t(robot.character);
-  rec[b + 414] = 0;
+  put_le16(&rec[b + 400], uint32_t(robot.robot_index));
+  // (one byte: the game takes the index itself for robots beyond its own)
+  rec[b + 412] = IsExtraRobot(uint32_t(robot.robot_index)) ? 0 : uint8_t(robot.character);
+  rec[b + 414] = robot.from_parts ? 1 : 0;
+  // The height shown: +97 feet, +291 inches, +389 quarters. The size itself is
+  // the skeleton's for a robot made of parts; +24 / +26 (size and width, 4096 =
+  // 1, x 0.0583496 = cm) are for whole bodies, here as the add-on robots' (NUMMSKULL).
+  if (robot.height > 0) {
+    rec[b + 97] = uint8_t(robot.height / 48);
+    rec[b + 291] = uint8_t(robot.height % 48 / 4);
+    rec[b + 389] = uint8_t(robot.height % 4);
+  }
+  if (robot.from_parts) put_le16(&rec[b + 24], 4044), put_le16(&rec[b + 26], 4096);
   rec[b + 415] = robot.robot_index < 100 ? 2 : 0;
   rec[b + 416] = 0;
   child_or_add(dat, hex4(uint32_t(robot.robot_index)), rec);
@@ -598,6 +707,13 @@ void add_full_robot_records(Archive& chetc, const Robot& robot) {
   // importer's) or Atom's
   const fs::path own_pro = robot.models / "pro.bin";
   Bytes moves = fs::is_regular_file(own_pro) ? read_file(own_pro) : src_pro->data;
+  if (!robot.style.empty()) {   // fights like that robot of the game
+    const auto names = stock_robots(chetc);
+    const auto like = names.find(robot.style);
+    Node* set = like == names.end() ? nullptr : pro->child(hex4(uint32_t(like->second)));
+    if (set != nullptr) moves = set->data;
+    else Notice(robot.full_name + " fights like ATOM: there is no robot called " + robot.style + " here (style = ...)");
+  }
   if (moves.size() != src_pro->data.size()) moves = src_pro->data;
   child_or_add(pro, hex4(uint32_t(robot.robot_index)), moves);
 }
@@ -785,13 +901,14 @@ void add_menu_rows(Node* node, size_t count_off, size_t first, size_t size, uint
   node->set_data(std::move(out));
 }
 
-void add_full_robot_menu(Archive& dlc_hd, const Robot& robot) {
+void add_full_robot_menu(Archive& dlc_hd, const Robot& robot, const std::map<std::string, Bytes>& icons = {}) {
   const uint32_t index = uint32_t(robot.robot_index);
   for (const char* size : {"0000", "0001", "0002"}) {
     Node* node = dlc_hd.find(std::string("/MENU/SSFD/") + size);
     if (node == nullptr) throw Failure("DLC_HD.pac has no select icons");
     const fs::path icon = robot.models / (std::string("icon_") + size + ".dds");
-    Bytes data = fs::is_regular_file(icon) ? read_file(icon) : Bytes();
+    const auto made = icons.find(size);
+    Bytes data = made != icons.end() ? made->second : fs::is_regular_file(icon) ? read_file(icon) : Bytes();
     if (data.empty()) {
       Node* atom = node->child(hex4(100));
       if (atom == nullptr) throw Failure("no stock icon to stand in");
@@ -819,6 +936,8 @@ uint64_t filetime_now() {
 // 30238 + record, 69 / 85 / 205 + n - 1 (menu item, ladder title, ...), 158 + n - 1 (help line).
 // A stage is made only when four robots fill ranks 1-4; the other fields
 // come from DLC stage 3 (record 8).
+std::vector<League> g_build_leagues;
+
 void add_full_robot_stages(Archive& misc, Archive* tu, Archive& text, const std::vector<Robot>& robots) {
   std::map<uint32_t, std::string> names;
   for (int stage = 4; stage <= 9; ++stage) {
@@ -830,6 +949,13 @@ void add_full_robot_stages(Archive& misc, Archive* tu, Archive& text, const std:
         if (st == stage) by_rank[rank] = robot.robot_index;
       auto it = robot.stage_names.find(stage);
       if (it != robot.stage_names.end() && name.empty()) name = it->second;
+    }
+    const League* league = nullptr;
+    for (const League& l : g_build_leagues)
+      if (l.stage == stage) league = &l;
+    if (league != nullptr) {
+      name = league->name;
+      for (int i = 0; i < 4; ++i) by_rank[4 - i] = league->opponents[size_t(i)].robot;
     }
     if (!by_rank[1] || !by_rank[2] || !by_rank[3] || !by_rank[4]) continue;
     const int record = 5 + stage;
@@ -846,6 +972,12 @@ void add_full_robot_stages(Archive& misc, Archive* tu, Archive& text, const std:
           uint8_t* o = &d[8 + slot * 0x70];
           const uint32_t rank = be32(o);
           if (rank >= 1 && rank <= 4) put_be32(o + 4, uint32_t(by_rank[rank]));
+          if (league != nullptr) {   // the boss pays best, a fight won before a fifth
+            const uint32_t prize = uint32_t(league->prize) * (rank == 1 ? 6u : 5u) / 6u;
+            put_be32(o + 12, prize);
+            put_be32(o + 16, prize / 5);
+            if (league->venue != 0) put_be32(o + 40, uint32_t(league->venue));
+          }
         }
         node->set_data(d);
         const size_t ev = 8 + size_t(59 + stage) * 4;
@@ -887,6 +1019,27 @@ void add_full_robot_stages(Archive& misc, Archive* tu, Archive& text, const std:
       });
 }
 
+// The stock part set each mod is based on (mods_standard.txt: "<part id>
+// <mod>|<set>"): what its parts are swapped for when it is removed, and what
+// it looks like while it is switched off or gone.
+struct Standard {
+  uint32_t id = 0;
+  std::string base;
+};
+std::map<std::string, Standard> read_standards(const fs::path& root) {
+  std::map<std::string, Standard> out;
+  for (const auto& [key, id] : ReadIds(root / "mods_standard.txt")) {
+    const size_t bar = key.rfind('|');
+    if (bar != std::string::npos && id > 0) out[key.substr(0, bar)] = {uint32_t(id), key.substr(bar + 1)};
+  }
+  return out;
+}
+void write_standards(const fs::path& root, const std::map<std::string, Standard>& all) {
+  IdBook book;
+  for (const auto& [name, st] : all) book[name + "|" + st.base] = int(st.id);
+  WriteIds(root / "mods_standard.txt", book);
+}
+
 void build_package(const fs::path& root, const fs::path& game, const fs::path& update_in, const fs::path& update_out,
                    const std::vector<Robot>& robots, const std::string& signature) {
   const fs::path base = root / "0000000000000000" / kTitle;
@@ -899,12 +1052,13 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
   const fs::path out = packages / kPackageName;
   const fs::path header_path = base / "Headers" / "00000002" / (std::string(kPackageName) + ".header");
   fs::remove_all(out);
-  if (robots.empty()) fs::remove(header_path);
+  const bool package = !robots.empty() || !g_build_leagues.empty();
+  if (!package) fs::remove(header_path);
 
   Archive tu(update_in / "pac" / "misc.pac");
   Archive text(update_in / "pac" / "string.pac");
   rename_menu_strings(text);
-  if (!robots.empty()) {
+  if (package) {
     Archive misc(src / "pac" / "misc.pac");
     Archive edit(src / "pac" / "edit" / (std::string(kFilePrefix) + "_edit.pac"));
     std::map<int, std::unique_ptr<Archive>> eds;
@@ -919,7 +1073,7 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
     Bytes bind_data = bind->data;
     uint32_t rows = le32(&bind_data[0]);
     Bytes entries;
-    const uint8_t paint[4] = {255, 255, 255, 255};  // own textures show at full brightness
+    const uint8_t white[4] = {255, 255, 255, 255};  // own textures show at full brightness
     Ids stock_max;   // slot -> highest part id in the untouched tables
     for (int slot = 1; slot <= 10; ++slot) {
       Node* menu = misc.find(std::string("/BATS/INIT/001D/") + kGroup + "/" + hex4(slot));
@@ -933,9 +1087,10 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
     std::unique_ptr<CharacterPack> ch_pack;
     constexpr const char* kCharacterPack = "pac/ch/ch100.pac";
     for (const Robot& robot : robots) {
-      if (!robot.full || robot.models.empty()) continue;
+      if ((!robot.full && robot.fighter_index < 0) || robot.models.empty()) continue;
       if (!chetc) chetc = std::make_unique<Archive>(src / "pac" / "ch" / "chEtc.pac");
       if (!dlc_hd) dlc_hd = std::make_unique<Archive>(src / "pac" / "DLC_HD.pac");
+      if (!robot.full) continue;
       if (!ch_pack) ch_pack = std::make_unique<CharacterPack>(src / kCharacterPack);
     }
 
@@ -951,6 +1106,7 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
     // Every robot's part ids by slot, for the clean-up of removed mods at the
     // next start (mods_ids.txt: "<index> <id slot 1> ... <id slot 10> <name>").
     std::string ids_text;
+    std::map<std::string, Standard> standards = read_standards(root);
     for (const Robot& robot : robots) {
       const int number = robot.index + 1;
       // the catalog's set number indexes a 20-entry table in the game (any
@@ -961,25 +1117,31 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
       const Base base = robot.full && (robot.base.empty() || robot.base == "ATOM/MOVIE") ? Base{0, 0}
                                                                                           : resolve_base(robot.base, tu, text);
       const std::string src_group = hex4(base.group);
+      const uint8_t* paint = robot.full || !robot.models.empty() ? white : nullptr;   // the stock models need the stock paint
+      if (!robot.full && (!robot.models.empty() || !standards.count(robot.name))) standards[robot.name] = {base.id, robot.base};
       Ids ids;
       for (int slot = 1; slot <= 10; ++slot) ids[slot] = stock_max[slot] + 1 + uint32_t(robot.index);
       // the parts' own names, in every table: with add-ons 23-26 the game reads
       // the package's records, not the title update's
-      const Strings strings = add_strings(text, tu.find("/BATS/INIT/001D/" + src_group), base.id, robot.name);
+      // (a full robot's are never shown: it keeps the base's. The text loads in
+      // one piece at start-up, and with 150 robots it no longer fitted.)
+      Strings named;
+      if (!robot.full) named = add_strings(text, tu.find("/BATS/INIT/001D/" + src_group), base.id, robot.name);
+      const Strings* strings = robot.full ? nullptr : &named;
       for (const char* section : {"BATS", "BATH"}) {
         const std::string p = std::string("/") + section + "/INIT/";
         Node* menu = misc.find(p + "001D/" + kGroup);
         Node* stats = misc.find(p + "001E/" + kGroup);
         if (menu == nullptr || stats == nullptr) throw Failure("misc.pac part tables missing");
-        add_part_tables(menu, stats, misc.find(p + "001D/" + src_group), misc.find(p + "001E/" + src_group), base.id, ids, &strings, paint,
+        add_part_tables(menu, stats, misc.find(p + "001D/" + src_group), misc.find(p + "001E/" + src_group), base.id, ids, strings, paint,
                         &robot.stats);
       }
       if (!robot.full)
-        add_part_tables(edit.find("/EDIT/MENU/0000"), nullptr, misc.find("/BATS/INIT/001D/" + src_group), nullptr, base.id, ids, &strings, paint);
+        add_part_tables(edit.find("/EDIT/MENU/0000"), nullptr, misc.find("/BATS/INIT/001D/" + src_group), nullptr, base.id, ids, strings, paint);
       for (const char* section : {"BATS", "BATH"}) {
         const std::string p = std::string("/") + section + "/INIT/";
         add_part_tables(tu.find(p + "001D/" + kGroup), tu.find(p + "001E/" + kGroup), tu.find(p + "001D/" + src_group),
-                        tu.find(p + "001E/" + src_group), base.id, ids, &strings, paint, &robot.stats);
+                        tu.find(p + "001E/" + src_group), base.id, ids, strings, paint, &robot.stats);
       }
 
       if (robot.full) {
@@ -998,7 +1160,7 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
             if (!fs::is_regular_file(body)) body = robot.models / "character.bin";
             char name[16];
             std::snprintf(name, sizeof(name), "%06d%s", robot.character, variant);
-            ch_pack->put(name, read_file(body));
+            ch_pack->put_file(name, body);
           }
         }
         ids_text += std::to_string(robot.index);
@@ -1007,6 +1169,14 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
         REXLOG_INFO("[mods] full robot {} as robot {} (character {}), stats parts body {:X}", robot.full_name, robot.robot_index,
                     robot.character, ids[1]);
         continue;
+      }
+
+      if (robot.fighter_index >= 0 && !robot.models.empty()) {
+        const Robot fighter = as_fighter(robot);
+        add_loadout(misc, fighter, ids);
+        add_loadout(tu, fighter, ids);
+        add_full_robot_records(*chetc, fighter);
+        REXLOG_INFO("[mods] {} is a fighter too: robot {}", robot.name, robot.fighter_index);
       }
 
       // models and textures: a copy of the base set's entries (from its own
@@ -1019,6 +1189,8 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
         const std::vector<std::string> problems = source->Check();
         if (!problems.empty()) throw Failure(robot.name + ": " + problems.front());
       }
+      const bool fighter_too = robot.fighter_index >= 0 && !robot.models.empty();
+      std::map<int, PartFiles> finished;   // for its picture
       for (int n = 1; n <= 7; ++n) {
         char gname[8];
         std::snprintf(gname, sizeof(gname), "ED%02d", n);
@@ -1054,10 +1226,28 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
               }
             }
           }
+          if (fighter_too) {
+            for (auto& child : copy_node->children) {
+              const int item = int(std::strtoul(child->name.c_str(), nullptr, 16));
+              if (kind == 'M' && item == 2000 + n) finished[n].model = child->data;
+              if (kind == 'T' && item == 1000 + n - 1) finished[n].colour = child->data;
+              if (kind == 'T' && item == 1600 + n - 1) finished[n].glow = child->data;
+            }
+          }
           auto pos = g->nodes.begin();
           while (pos != g->nodes.end() && (*pos)->name < new_name) ++pos;
           g->nodes.insert(pos, std::move(copy_node));
         }
+      }
+      if (fighter_too) {
+        std::map<std::string, Bytes> icons;
+        const fs::path own = g_full_robot_folders[robot.fighter_index] / "icon.png";
+        try {
+          icons = MakePortrait(game / "pac" / "DLC_HD.pac", fs::is_regular_file(own) ? own : fs::path(), finished, robot.lights);
+        } catch (const std::exception& e) {
+          REXLOG_WARN("[mods] {}: no select picture ({}), Atom's stands in", robot.name, e.what());
+        }
+        add_full_robot_menu(*dlc_hd, as_fighter(robot), icons);
       }
 
       // bind rows (one per part plus the set) and catalog entries; licence bit
@@ -1111,6 +1301,7 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
       std::ofstream ids_file(root / "mods_ids.txt", std::ios::binary);
       ids_file << ids_text;
     }
+    write_standards(root, standards);
     put_le32(&bind_data[0], rows);
     put_le16(&bind_data[4], kPackageNumber);
     put_le16(&bind_data[6], data_version);
@@ -1300,7 +1491,8 @@ std::string read_name(const fs::path& robot_txt, std::string* base = nullptr, St
       while (!s.empty() && std::isspace(uint8_t(s.back()))) s.pop_back();
       while (!s.empty() && std::isspace(uint8_t(s.front()))) s.erase(s.begin());
     };
-    std::string head = line.substr(0, line.find('#'));
+    line = line.substr(0, line.find('#'));   // a note after the value
+    std::string head = line;
     trim(head);
     if (head.size() >= 2 && head.front() == '[' && head.back() == ']') {
       section = head.substr(1, head.size() - 2);
@@ -1309,7 +1501,7 @@ std::string read_name(const fs::path& robot_txt, std::string* base = nullptr, St
       continue;
     }
     const size_t eq = line.find('=');
-    if (eq == std::string::npos || line.find('#') < eq) continue;
+    if (eq == std::string::npos) continue;
     std::string key = line.substr(0, eq), value = line.substr(eq + 1);
     trim(key);
     trim(value);
@@ -1349,9 +1541,16 @@ std::string read_name(const fs::path& robot_txt, std::string* base = nullptr, St
   return clean.substr(0, 14);
 }
 
+// Name, size and time of a file; "" when it is not there.
+std::string file_stamp(const fs::path& f) {
+  if (!fs::is_regular_file(f)) return "";
+  return Utf8(f.filename()) + " " + std::to_string(fs::file_size(f)) + " " +
+         std::to_string(static_cast<long long>(fs::last_write_time(f).time_since_epoch().count()));
+}
+
 // Robot folders of the given places in order (the mods folder, then the
 // fighters the setup imported from another game): each folder a robot.
-std::vector<Robot> scan(const std::vector<fs::path>& places, std::string& signature) {
+std::vector<Robot> scan(const std::vector<fs::path>& places, const fs::path& root, std::string& signature) {
   std::vector<Robot> robots;
   g_full_robot_indices.clear();
   g_full_robot_sort_keys.clear();
@@ -1368,10 +1567,57 @@ std::vector<Robot> scan(const std::vector<fs::path>& places, std::string& signat
     std::sort(here.begin(), here.end());
     folders.insert(folders.end(), here.begin(), here.end());
   }
+  // Fighters without a place of the game's own ("robot = N"): theirs are
+  // numbered 1..150, "id = N" or from the name, and written down.
+  std::map<fs::path, IdItem> fighters;
+  {
+    std::vector<IdItem> items;
+    std::vector<fs::path> of;
+    for (const fs::path& folder : folders) {
+      std::error_code ec;
+      if (ModOff(folder) || !fs::is_regular_file(folder / "robot.txt", ec)) continue;
+      int id = -1;
+      std::map<std::string, std::string> keys;
+      const std::string name = read_name(folder / "robot.txt", nullptr, nullptr, &id, &keys);
+      if (name.empty()) continue;
+      IdItem item;
+      if (keys["kind"] == "full") {
+        if (!keys["robot"].empty()) continue;
+        item.key = keys["registry"].empty() ? name : keys["registry"];
+        item.folder = Utf8(folder.filename());
+      } else {   // "fighter = yes" or its id; the folder's own id is the parts'
+        const std::string wish = keys["fighter"];
+        if (wish.empty() || wish == "no" || wish == "0") continue;
+        id = std::atoi(wish.c_str());
+        item.key = name;
+      }
+      if (id >= 1 && id <= kExtraRobots) item.claim = kFirstExtraRobot + id - 1;
+      uint32_t hash = 2166136261u;
+      for (char c : item.key) hash = (hash ^ uint8_t(c)) * 16777619u;
+      item.start = hash % uint32_t(kExtraRobots);
+      items.push_back(item);
+      of.push_back(folder);
+    }
+    const fs::path file = root / "fighters_registry.txt";
+    IdBook book = ReadIds(file);
+    const IdBook before = book;
+    for (const std::string& name : RemovedMods()) book.erase(name);
+    AssignIds(book, items, kFirstExtraRobot, kFirstExtraRobot + kExtraRobots - 1);
+    if (book != before) WriteIds(file, book);
+    for (size_t i = 0; i < items.size(); ++i) {
+      const int number = items[i].id < 0 ? -1 : items[i].id - kFirstExtraRobot + 1;
+      if (!items[i].folder.empty()) SetModNumber(items[i].folder, number, items[i].clash);
+      else SetFighterNumber(Utf8(of[i].filename()), number, items[i].clash);
+      fighters[of[i]] = items[i];
+    }
+  }
   for (const fs::path& folder : folders) {
+    if (ModOff(folder)) continue;   // the same as a folder that is gone: a placeholder while a save needs it
     const fs::path robot_txt = folder / "robot.txt";
     if (!fs::is_regular_file(robot_txt)) {
       if (fs::is_regular_file(folder / "arena.txt")) continue;   // an arena: InstallArenas
+      if (fs::is_regular_file(folder / "move.txt")) continue;    // a move: InstallMoves
+      if (fs::is_regular_file(folder / "league.txt")) continue;  // a league: ReadLeagues
       REXLOG_WARN("[mods] {}: no robot.txt, skipped", Utf8(folder.filename()));
       continue;
     }
@@ -1420,7 +1666,19 @@ std::vector<Robot> scan(const std::vector<fs::path>& places, std::string& signat
       robot.full_name = upper(keys["name"]).substr(0, 31);
       robot.title = upper(keys["title"]).substr(0, 47);
       robot.owner = keys["owner"].substr(0, 63);
-      if (name.empty() || !full_robot_slot_ok(robot.robot_index) || robot.character < 1 || robot.character > 999 ||
+      robot.height = read_height(keys["height"]);
+      const bool any_slot = keys["robot"].empty();
+      if (any_slot && !name.empty()) {
+        const auto at = fighters.find(folder);
+        if (at == fighters.end() || at->second.id < 0) {
+          Notice(Utf8(folder.filename()) + " not loaded: the game has room for " + std::to_string(kMostFighters) + " more fighters");
+          continue;
+        }
+        robot.robot_index = robot.character = at->second.id;
+        robot.wanted_index = -1;   // its id is the fighter's, not the parts'
+      }
+      const bool extra = any_slot && IsExtraRobot(uint32_t(robot.robot_index));
+      if (name.empty() || (!extra && !full_robot_slot_ok(robot.robot_index)) || robot.character < 1 || robot.character > 999 ||
           (!fs::is_regular_file(folder / "character.bin") && !fs::is_regular_file(folder / "character_02.bin"))) {
         Notice(Utf8(folder.filename()) + " not loaded: a full robot needs name, robot (a free robot slot), character and character.bin");
         continue;
@@ -1429,9 +1687,14 @@ std::vector<Robot> scan(const std::vector<fs::path>& places, std::string& signat
         Notice(Utf8(folder) + " not loaded: robot " + std::to_string(robot.robot_index) + " is already taken by another robot folder");
         continue;
       }
+      if (int(g_full_robot_indices.size()) >= kMostFighters) {
+        Notice(Utf8(folder.filename()) + " not loaded: the game has room for " + std::to_string(kMostFighters) + " more fighters");
+        continue;
+      }
       robot.models = folder;
       std::string sig = name + " full robot " + std::to_string(robot.robot_index) + " character " + std::to_string(robot.character) +
-                        " sort " + std::to_string(robot.sort) + " " + robot.full_name + "|" + robot.title + "|" + robot.owner + "\n";
+                        " sort " + std::to_string(robot.sort) + " " + robot.full_name + "|" + robot.title + "|" + robot.owner +
+                        (robot.height ? " height " + std::to_string(robot.height) : "") + "\n";
       for (const auto& [slot, fields] : stats)
         for (const auto& [field, value] : fields)
           sig += "  stat " + std::to_string(slot) + ":" + std::to_string(field) + "=" + std::to_string(value) + "\n";
@@ -1485,90 +1748,108 @@ std::vector<Robot> scan(const std::vector<fs::path>& places, std::string& signat
     signature += sig;
     Robot robot{name, from_source ? folder : built, 0, base, stats};
     robot.wanted_index = wanted_index;
+    robot.folder = Utf8(folder.filename());
     robot.from_source = from_source;
+    if (const auto at = fighters.find(folder); at != fighters.end()) {
+      if (at->second.id < 0 || int(g_full_robot_indices.size()) >= kMostFighters) {
+        Notice(name + " is not in character select: the game has room for " + std::to_string(kMostFighters) + " more fighters");
+      } else {
+        auto upper = [](std::string v) {
+          for (char& c : v) c = c >= 32 && c < 127 ? char(std::toupper(uint8_t(c))) : ' ';
+          return v;
+        };
+        robot.fighter_index = at->second.id;
+        robot.full_name = upper(keys["full_name"].empty() ? name : keys["full_name"]).substr(0, 31);
+        robot.title = upper(keys["title"]).substr(0, 47);
+        robot.owner = keys["owner"].substr(0, 63);
+        robot.sort = int(std::strtol(keys["sort"].c_str(), nullptr, 0));
+        robot.height = read_height(keys["height"]);
+        if (robot.height == 0 && !keys["height"].empty())
+          REXLOG_WARN("[mods] {}: height = {} is not a height like 7'9", name, keys["height"]);
+        if (!keys["lights"].empty()) {
+          std::string hex = keys["lights"];
+          if (hex.rfind("0x", 0) == 0) hex = hex.substr(2);
+          char* end = nullptr;
+          const unsigned long rgb = std::strtoul(hex.c_str(), &end, 16);
+          if (hex.size() == 6 && *end == 0) robot.lights = uint32_t(rgb);
+          else REXLOG_WARN("[mods] {}: lights = {} is not a colour like 40E080", name, keys["lights"]);
+        }
+        robot.style = upper(keys["style"]);
+        std::vector<std::string> moves;   // moves = A, B: its tech moves
+        std::istringstream list(upper(keys["moves"]));
+        for (std::string move; std::getline(list, move, ',') && moves.size() < 4;) {
+          move.erase(0, std::min(move.find_first_not_of(' '), move.size()));
+          while (!move.empty() && move.back() == ' ') move.pop_back();
+          moves.push_back(move);
+        }
+        g_fighter_moves[robot.fighter_index] = moves;
+        const std::string own = "style " + robot.style + " moves " + upper(keys["moves"]) + " lights " + std::to_string(robot.lights) + " height " + std::to_string(robot.height) + " " + file_stamp(folder / "icon.png") + "fighter " + std::to_string(robot.fighter_index) + " sort " + std::to_string(robot.sort) + " " +
+                                robot.full_name + "|" + robot.title + "|" + robot.owner + "\n";
+        signature += own;
+        sig += own;
+        g_full_robot_indices.push_back(robot.fighter_index);
+        g_full_robot_names[robot.fighter_index] = robot.full_name;
+        g_full_robot_folders[robot.fighter_index] = folder;
+      }
+    }
     robot.sig = sig;
     robots.push_back(std::move(robot));
   }
   return robots;
 }
 
-// Each robot name keeps the same index for ever (mods_registry.txt in the
-// user data folder), so its part ids never change when other mods come and
-// go and a saved robot keeps finding its parts.
-std::map<std::string, int> assign_indexes(const fs::path& registry, std::vector<Robot>& robots) {
-  std::map<std::string, int> known;
-  std::ifstream in(registry);
-  std::string line;
-  while (std::getline(in, line)) {
-    std::istringstream ss(line);
-    int index;
-    std::string name;
-    if (ss >> index && std::getline(ss, name)) {
-      while (!name.empty() && std::isspace(uint8_t(name.front()))) name.erase(name.begin());
-      while (!name.empty() && std::isspace(uint8_t(name.back()))) name.pop_back();
-      if (!name.empty()) known[name] = index;
-    }
+using ModIds = std::map<std::string, std::vector<uint32_t>>;   // name -> part id by slot
+void write_mod_ids(const fs::path& file, const ModIds& ids, const IdBook& book);
+
+// Each robot name keeps the same index (mods_registry.txt in the user data
+// folder), so its part ids do not change when other mods come and go. When one
+// does change (a claim of another mod, or the player moved it), the saved
+// robots that wear its parts are changed with it.
+IdBook assign_indexes(const fs::path& root, std::vector<Robot>& robots, ModIds& mod_ids) {
+  const fs::path registry = root / "mods_registry.txt";
+  IdBook book = ReadIds(registry);
+  const IdBook before = book;
+  std::vector<IdItem> items;
+  for (const Robot& robot : robots) {
+    IdItem item;
+    item.key = robot.name;
+    item.folder = robot.folder;
+    item.claim = robot.wanted_index;
+    // The index comes from the name (FNV-1a), so two players who install the
+    // same robot get the same part ids and see each other's robots correctly
+    // online. Ids stay below 4000 (the next part group).
+    uint32_t hash = 2166136261u;
+    for (char c : robot.name) hash = (hash ^ uint8_t(c)) * 16777619u;
+    item.start = hash % uint32_t(kIndexSpace);
+    items.push_back(std::move(item));
   }
-  bool changed = false;
-  // Explicit ids (robot.txt "id = N") come first and win: the same number on
-  // every machine whatever else is installed. A clash between two folders
-  // keeps the first (alphabetical) and hashes the other.
+  AssignIds(book, items, 0, kIndexSpace - 1);
   for (size_t i = 0; i < robots.size(); ++i) {
-    Robot& robot = robots[i];
-    if (robot.wanted_index < 0) continue;
-    for (size_t j = 0; j < i; ++j) {
-      if (robots[j].wanted_index == robot.wanted_index) {
-        REXLOG_WARN("[mods] {} and {} both claim id {}: {} keeps it, {} gets a number from its name",
-                    robots[j].name, robot.name, robot.wanted_index, robots[j].name, robot.name);
-        robot.wanted_index = -1;
-        break;
-      }
-    }
-    if (robot.wanted_index < 0) continue;
-    for (auto it = known.begin(); it != known.end();) {
-      if (it->second == robot.wanted_index && it->first != robot.name) {
-        REXLOG_INFO("[mods] {} takes id {} from {} (which gets a number from its name)", robot.name,
-                    robot.wanted_index, it->first);
-        it = known.erase(it);
-        changed = true;
-      } else {
-        ++it;
-      }
-    }
-    auto it = known.find(robot.name);
-    if (it == known.end() || it->second != robot.wanted_index) {
-      known[robot.name] = robot.wanted_index;
-      changed = true;
-    }
+    if (items[i].id < 0) throw Failure("no part numbers left (mods_registry.txt)");
+    robots[i].index = items[i].id;
+    achievements::NameParts(items[i].id, robots[i].name);
+    if (!items[i].clash.empty()) REXLOG_WARN("[mods] {} asks for id {}: {}", robots[i].name, items[i].claim, items[i].clash);
+    if (!robots[i].folder.empty()) SetModNumber(robots[i].folder, items[i].id, items[i].clash);
   }
-  for (Robot& robot : robots) {
-    auto it = known.find(robot.name);
-    if (it == known.end()) {
-      // The index comes from the name (FNV-1a), so two players who install
-      // the same robot get the same part ids and see each other's robots
-      // correctly online. Ids stay below 4000 (the next part group).
-      uint32_t hash = 2166136261u;
-      for (char c : robot.name) hash = (hash ^ uint8_t(c)) * 16777619u;
-      int index = int(hash % kIndexSpace);
-      bool used = true;
-      while (used) {
-        used = false;
-        for (auto& [n, i] : known)
-          if (i == index) used = true;
-        if (used) index = (index + 1) % kIndexSpace;
-      }
-      known[robot.name] = index;
-      it = known.find(robot.name);
-      changed = true;
+  std::vector<PartChange> changes;
+  for (const auto& [name, index] : before) {
+    const auto now = book.find(name);
+    const auto ids = mod_ids.find(name);
+    if (now == book.end() || now->second == index || ids == mod_ids.end()) continue;
+    for (uint32_t slot = 1; slot <= 10; ++slot) {
+      const uint32_t to = uint32_t(int(ids->second[slot]) + now->second - index);
+      changes.push_back({slot, ids->second[slot], to});
+      ids->second[slot] = to;
     }
-    robot.index = it->second;
+    REXLOG_INFO("[mods] {} moved from id {} to {}", name, index, now->second);
   }
-  if (changed) {
-    fs::create_directories(registry.parent_path());
-    std::ofstream out(registry);
-    for (auto& [name, index] : known) out << index << ' ' << name << '\n';
+  if (!changes.empty()) {
+    const int saves = EditSaves(root, [&](std::string& save) { return ChangeParts(save, changes, true); });
+    REXLOG_INFO("[mods] {} save(s) follow the new ids", saves);
+    write_mod_ids(root / "mods_ids.txt", mod_ids, book);
   }
-  return known;
+  if (book != before) WriteIds(registry, book);
+  return book;
 }
 
 std::string read_text(const fs::path& p);
@@ -1576,11 +1857,7 @@ std::string read_text(const fs::path& p);
 // Removed mods nobody uses any more (2026-10-12). A removed robot stays as a
 // placeholder so saves wearing its parts keep loading (plan section 27); once
 // no saved robot wears any of its parts the placeholder goes too. The saves
-// (<user data>/<profile>/584111E0/.../SaveData.Dat, big-endian) hold part
-// records "u16 slot, u16 part id, u16 colour, u16 0": garage robots are ten
-// of them (slots 1..10) plus six extra records, and an ownership table lists
-// every set as ten records of that set's own ids. A part counts as used
-// wherever its record appears except in its set's own ownership entry.
+// are read in realsteel_mods_ids.cpp.
 std::map<std::string, std::vector<uint32_t>> read_mod_ids(const fs::path& file) {
   std::map<std::string, std::vector<uint32_t>> out;
   std::ifstream in(file);
@@ -1601,6 +1878,17 @@ std::map<std::string, std::vector<uint32_t>> read_mod_ids(const fs::path& file) 
   return out;
 }
 
+void write_mod_ids(const fs::path& file, const ModIds& ids, const IdBook& book) {
+  std::ofstream out(file, std::ios::binary);
+  for (const auto& [name, slots] : ids) {
+    const auto index = book.find(name);
+    if (index == book.end()) continue;
+    out << index->second;
+    for (int slot = 1; slot <= 10; ++slot) out << ' ' << slots[size_t(slot)];
+    out << ' ' << name << '\n';
+  }
+}
+
 std::vector<std::string> read_saves(const fs::path& root) {
   std::vector<std::string> saves;
   std::error_code ec;
@@ -1618,57 +1906,11 @@ std::vector<std::string> read_saves(const fs::path& root) {
   return saves;
 }
 
-// Byte ranges of a save that only list what the player owns (not what a
-// robot wears): the set table - the long chain of ten-record set entries
-// (8-byte records, entries 80 bytes apart; garage robots form at most a
-// short chain) - and the owned-parts list (4-byte records "slot, id",
-// hundreds back to back). Found in a test profile, 2026-10-12.
-std::vector<std::pair<size_t, size_t>> ownership_ranges(const std::string& d) {
-  auto u16 = [&](size_t at) { return uint32_t(uint8_t(d[at])) << 8 | uint8_t(d[at + 1]); };
-  std::vector<std::pair<size_t, size_t>> ranges;
-  // 10-slot runs of 8-byte records, chained 80 bytes apart.
-  std::vector<size_t> runs;
-  for (size_t at = 0; at + 80 <= d.size(); at += 2) {
-    bool run = true;
-    for (uint32_t s = 1; s <= 10 && run; ++s) run = u16(at + (s - 1) * 8) == s;
-    if (run) runs.push_back(at);
-  }
-  for (size_t i = 0; i < runs.size();) {
-    size_t j = i;
-    while (j + 1 < runs.size() && runs[j + 1] == runs[j] + 80) ++j;
-    if (j - i + 1 >= 10) ranges.push_back({runs[i], runs[j] + 80});
-    i = j + 1;
-  }
-  // 4-byte "slot, id" records back to back: at least 20 in a row.
-  for (size_t at = 0; at + 4 <= d.size();) {
-    size_t end = at;
-    while (end + 4 <= d.size() && u16(end) >= 1 && u16(end) <= 10 && u16(end + 2) != 0) end += 4;
-    if ((end - at) / 4 >= 20) {
-      ranges.push_back({at, end});
-      at = end;
-    } else {
-      at += 2;
-    }
-  }
-  return ranges;
-}
-
-// True when a part of the set |ids| (slot -> part id) appears anywhere in a
-// save outside its ownership lists - a garage robot wears it. Unknown layouts
-// err on the side of "in use", which keeps the placeholder as before.
+// True when a save mentions a part of the set |ids| (slot -> part id): worn, or
+// only owned - the game never finishes loading a save with a part it lacks.
+// A layout we do not know counts as "in use", which keeps the placeholder.
 bool parts_in_use(const std::vector<std::string>& saves, const std::vector<uint32_t>& ids) {
-  for (const std::string& d : saves) {
-    auto u16 = [&](size_t at) { return uint32_t(uint8_t(d[at])) << 8 | uint8_t(d[at + 1]); };
-    const auto owned = ownership_ranges(d);
-    for (size_t at = 0; at + 4 <= d.size(); at += 2) {
-      const uint32_t slot = u16(at);
-      if (slot < 1 || slot > 10 || u16(at + 2) != ids[slot]) continue;
-      bool listed = false;
-      for (const auto& [b, e] : owned) listed = listed || (at >= b && at < e);
-      if (!listed) return true;
-    }
-  }
-  return false;
+  return std::any_of(saves.begin(), saves.end(), [&](const std::string& d) { return CountParts(d, ids, true) != 0; });
 }
 
 std::string read_text(const fs::path& p) {
@@ -1770,6 +2012,19 @@ fs::path AddonFolder(const fs::path& user_data_root) { return source_package(use
 
 std::vector<int> FullRobotIndices() { return g_full_robot_indices; }
 
+bool FighterFromParts(int robot_index) { return g_fighters_from_parts.count(robot_index) != 0; }
+
+const std::vector<std::string>& FighterMoves(int robot_index) {
+  static const std::vector<std::string> none;
+  const auto it = g_fighter_moves.find(robot_index);
+  return it == g_fighter_moves.end() ? none : it->second;
+}
+
+uint32_t FighterLights(int robot_index) {
+  const auto it = g_fighters_from_parts.find(robot_index);
+  return it == g_fighters_from_parts.end() ? 0xFFFFFF : it->second;
+}
+
 bool FullRobotHidden(int robot_index) {
   return std::find(g_full_robot_hidden.begin(), g_full_robot_hidden.end(), robot_index) != g_full_robot_hidden.end();
 }
@@ -1779,6 +2034,8 @@ std::vector<std::pair<int, std::string>> FullRobots() {
   for (const auto& [index, name] : g_full_robot_names) out.emplace_back(index, name);
   return out;
 }
+
+const std::map<int, RobotRecords>& ExtraRobotRecords() { return g_extra_records; }
 
 const std::vector<uint8_t>& FullRobotMotions() { return g_full_robot_motions; }
 
@@ -1822,31 +2079,157 @@ void Install(rex::PathConfig& paths) {
   const fs::path ids_file = fs::path(paths.user_data_root) / "mods_ids.txt";
   const bool had_ids = fs::is_regular_file(ids_file);
   const fs::path update_in = paths.update_data_root;
+  std::vector<fs::path> all_places = ModPlaces(paths);
+#ifdef __ANDROID__
+  // the arena that comes with the game, unpacked by the launcher (desktop: in mods/)
+  if (const char* bundled = std::getenv("REALSTEEL_BUNDLED")) all_places.emplace_back(bundled);
+#endif
+  ReadModList(all_places, paths.user_data_root);
   InstallOnce(paths);
   if (!had_ids && fs::is_regular_file(ids_file)) {
     paths.update_data_root = update_in;
     InstallOnce(paths);
   }
-  std::vector<fs::path> arena_places = ModPlaces(paths);
-#ifdef __ANDROID__
-  // the arena that comes with the game, unpacked by the launcher (desktop: in mods/)
-  if (const char* bundled = std::getenv("REALSTEEL_BUNDLED")) arena_places.emplace_back(bundled);
-#endif
-  InstallArenas(paths, arena_places);
+  InstallArenas(paths, all_places);
+  InstallMoves(paths, all_places);
+  achievements::Load(paths.user_data_root, all_places);
+}
+
+// Can a set stand in for a mod that is off or gone? Its files must be there.
+bool standard_ok(const std::string& name, const rex::PathConfig& paths, const fs::path& root) {
+  try {
+    const fs::path pac = paths.update_data_root / "pac", src = source_package(root).dir;
+    Archive tu(pac / "misc.pac"), text(pac / "string.pac");
+    const Base base = resolve_base(name, tu, text);
+    std::error_code ec;
+    for (int n = 1; n <= 7; ++n)
+      if (!fs::is_regular_file(stock_archive_path(base.group, n, paths.game_data_root, src), ec)) return false;
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+// The stock looks of a set's ten parts (slot 1 first), for saves.
+struct StockSet {
+  uint32_t id = 0;
+  std::string name;
+  std::vector<PartLook> looks;
+};
+StockSet stock_set(const std::string& name, const rex::PathConfig& paths, const fs::path& root) {
+  const std::string use = !name.empty() && standard_ok(name, paths, root) ? name : "BASENJA";   // every add-on we build on has that one
+  const fs::path pac = paths.update_data_root / "pac";
+  Archive tu(pac / "misc.pac"), text(pac / "string.pac");
+  const Base base = resolve_base(use, tu, text);
+  StockSet set{base.id, use, {}};
+  Node* group = tu.find("/BATS/INIT/001D/" + hex4(base.group));
+  if (group == nullptr) throw Failure("part tables missing");
+  for (int slot = 1; slot <= 10; ++slot) {
+    Node* menu = group->child(hex4(slot));
+    Node* paint = group->child(hex4(0x64 + slot));
+    if (menu == nullptr || paint == nullptr) throw Failure("part tables missing");
+    const size_t index = part_index(menu, base.id), m = 8 + index * 60, c = 4 + index * 40;
+    if (m + 60 > menu->data.size() || c + 40 > paint->data.size()) throw Failure("part tables too short");
+    PartLook look;
+    look.shape.assign(menu->data.begin() + m, menu->data.begin() + m + 24);
+    for (size_t i = 12; i < 24; i += 2) std::swap(look.shape[i], look.shape[i + 1]);
+    for (size_t zone = 0; zone < 4; ++zone) {   // the table has R G B A, a save A R G B
+      look.paint += char(paint->data[c + 13 + zone * 4 + 3]);
+      look.paint.append(paint->data.begin() + c + 13 + zone * 4, paint->data.begin() + c + 13 + zone * 4 + 3);
+    }
+    set.looks.push_back(std::move(look));
+  }
+  return set;
+}
+
+// Saves mention parts of mods nobody knows here any more (a save from another
+// device, a lost registry): the game would load for ever.
+void replace_stray_parts(const fs::path& root, const rex::PathConfig& paths, const IdBook& known, const ModIds& mod_ids) {
+  std::vector<uint32_t> first(11, 0);   // slot -> the part id of number 0
+  std::set<std::pair<uint32_t, uint32_t>> good;
+  for (const auto& [name, index] : known) {
+    const auto ids = mod_ids.find(name);
+    if (ids == mod_ids.end()) continue;
+    for (uint32_t slot = 1; slot <= 10; ++slot) first[slot] = ids->second[slot] - uint32_t(index);
+  }
+  if (first[1] == 0) return;
+  for (const auto& [name, index] : known)
+    for (uint32_t slot = 1; slot <= 10; ++slot) good.insert({slot, first[slot] + uint32_t(index)});
+  std::optional<StockSet> stock;
+  int parts = 0;
+  const int saves = EditSaves(root, [&](std::string& save) {
+    std::vector<PartChange> swap;
+    for (const auto& [slot, id] : PartsOf(save)) {
+      if (id < first[slot] || id >= first[slot] + uint32_t(kIndexSpace) || good.count({slot, id})) continue;
+      if (!stock) stock = stock_set("", paths, root);
+      swap.push_back({slot, id, stock->id, stock->looks[slot - 1]});
+    }
+    if (swap.empty()) return 0;
+    const int n = ChangeParts(save, swap, true);
+    parts += n;
+    return n;
+  });
+  if (saves > 0) REXLOG_WARN("[mods] {} mention(s) of parts no mod here has, in {} save(s), changed to {}", parts, saves, stock->name);
+}
+
+// The stages that imported fighters fill, with their names.
+std::map<int, std::string> robot_stages(const std::vector<Robot>& robots) {
+  std::map<int, std::string> out;
+  for (int stage = kFirstLeagueStage; stage <= kLastLeagueStage; ++stage) {
+    std::set<int> ranks;
+    std::string name;
+    for (const Robot& r : robots) {
+      if (!r.full || r.models.empty()) continue;
+      for (const auto& [st, rank] : r.stages)
+        if (st == stage) ranks.insert(rank);
+      if (const auto it = r.stage_names.find(stage); it != r.stage_names.end() && name.empty()) name = it->second;
+    }
+    if (ranks.size() == 4) out[stage] = name.empty() ? "STAGE " + std::to_string(stage) : name;
+  }
+  return out;
+}
+
+// Turns the opponents' names into robots: the mods' first, then the game's own
+// and the add-ons' (of two with one name the later is the single-player one).
+void find_opponents(std::vector<League>& leagues, const std::vector<Robot>& robots, const fs::path& src) {
+  if (leagues.empty()) return;
+  Archive chetc(src / "pac" / "ch" / "chEtc.pac");
+  std::map<std::string, int> names = stock_robots(chetc);
+  for (const Robot& r : robots) {
+    const int index = r.full ? r.robot_index : r.fighter_index;
+    if (index < 0 || r.models.empty()) continue;
+    if (!r.full_name.empty()) names[r.full_name] = index;
+  }
+  for (const Robot& r : robots) {
+    const int index = r.full ? r.robot_index : r.fighter_index;
+    if (index >= 0 && !r.models.empty()) names[r.name] = index;
+  }
+  std::erase_if(leagues, [&](League& l) {
+    for (Opponent& o : l.opponents) {
+      const auto it = names.find(o.name);
+      if (it == names.end()) {
+        Notice(l.folder + " not loaded: there is no fighter called " + o.name + " here");
+        return true;
+      }
+      o.robot = it->second;
+    }
+    return false;
+  });
 }
 
 void InstallOnce(rex::PathConfig& paths) {
   try {
     const std::vector<fs::path> places = ModPlaces(paths);
     const fs::path& mods = places[0];
-    std::string signature = "loader 22 ";   // bump when the package layout changes (11: DLC stages 4-9, 15: unique sort keys, 18: newest add-on)
+    std::string signature = "loader 32 ";   // bump when the package layout changes (11: DLC stages 4-9, 15: unique sort keys, 18: newest add-on)
     {
       std::lock_guard<std::mutex> lock(g_notice_mutex);
       g_notices.clear();
     }
-    std::vector<Robot> robots = scan(places, signature);
+    std::vector<Robot> robots = scan(places, paths.user_data_root, signature);
     const fs::path root = paths.user_data_root;
-    if (!robots.empty()) {
+    std::vector<League> leagues = ReadLeagues(places, root, robot_stages(robots));
+    if (!robots.empty() || !leagues.empty()) {
       // The mod package is made from the newest official add-on package: no
       // add-ons, no mods (said once for all of them).
       const SourcePackage source_pack = source_package(root);
@@ -1859,21 +2242,53 @@ void InstallOnce(rex::PathConfig& paths) {
       if (src.empty()) {
         std::string names;
         for (const Robot& r : robots) names += (names.empty() ? "" : ", ") + r.name;
-        Notice("Mods not loaded (" + names + "): they need the official add-on content (DLC), which is not installed");
+        for (const League& l : leagues) names += (names.empty() ? "" : ", ") + l.name;
+        Notice("Mods not loaded (" + names + "): " +
+               (source_pack.installed == 0
+                    ? std::string("they need the game's official add-ons (DLC), and none are installed")
+                    : "they need one of the game's later official add-ons (REAL STEEL Add-on 19 or newer); the " +
+                          std::to_string(source_pack.installed) + " installed are older"));
         return;
       }
       if (!paths.update_data_root.empty() && fs::is_regular_file(paths.update_data_root / "pac" / "misc.pac"))
         check_robots(robots, root, paths.game_data_root, paths.update_data_root, src);
+      find_opponents(leagues, robots, src);
     }
+    for (const League& l : leagues) {
+      signature += "league " + l.name + " " + std::to_string(l.stage) + " " + std::to_string(l.venue) + " " + std::to_string(l.prize);
+      for (const Opponent& o : l.opponents) signature += " " + std::to_string(o.robot);
+      signature += "\n";
+    }
+    g_build_leagues = leagues;
+    SetLeagues(leagues);
     const fs::path update_out = root / "update_mods";
     // A robot that was installed once stays in the registry: when its folder
     // is gone it is built as a placeholder (same ids and names, the stock
     // Basenja models), so a saved robot wearing its parts still loads.
     if (!robots.empty() || fs::is_regular_file(root / "mods_registry.txt")) {
-      auto known = assign_indexes(root / "mods_registry.txt", robots);
+      auto mod_ids = read_mod_ids(root / "mods_ids.txt");
+      const auto standards = read_standards(root);
+      // Mods the player removed on the Mods page: robots wearing their parts
+      // get the stock ones, then nothing holds the mod and its id any more.
+      const std::vector<std::string> removed = RemovedMods();
+      for (const std::string& name : removed) {
+        const auto ids = mod_ids.find(name);
+        if (ids == mod_ids.end()) continue;
+        if (std::any_of(robots.begin(), robots.end(), [&](const Robot& r) { return r.name == name; })) continue;   // there is another one
+        const auto st = standards.find(name);
+        const StockSet stock = stock_set(st == standards.end() ? "" : st->second.base, paths, root);
+        std::vector<PartChange> swap;
+        for (uint32_t slot = 1; slot <= 10; ++slot) swap.push_back({slot, ids->second[slot], stock.id, stock.looks[slot - 1]});
+        int worn = 0;
+        const int saves = EditSaves(root, [&](std::string& save) {
+          worn += std::max(0, CountParts(save, ids->second));
+          return ChangeParts(save, swap, true);
+        });
+        REXLOG_INFO("[mods] {} removed: {} save(s) changed to {} parts, {} of them worn", name, saves, stock.name, worn);
+      }
+      auto known = assign_indexes(root, robots, mod_ids);
       // Placeholders for removed robots - unless no saved robot wears their
       // parts: then the robot leaves the registry and the game for good.
-      const auto mod_ids = read_mod_ids(root / "mods_ids.txt");
       const std::vector<std::string> saves = read_saves(root);
       if (!mod_ids.empty()) {
         REXLOG_INFO("[mods] clean-up: {} save(s) found in {}, part ids known for {} robot(s)",
@@ -1889,7 +2304,8 @@ void InstallOnce(rex::PathConfig& paths) {
         bool present = false;
         for (const Robot& r : robots) present = present || r.name == name;
         const auto ids = mod_ids.find(name);
-        if (!present && !saves.empty() && ids != mod_ids.end() && !parts_in_use(saves, ids->second)) {
+        const bool taken_out = std::find(removed.begin(), removed.end(), name) != removed.end();
+        if (!present && (taken_out || !saves.empty()) && ids != mod_ids.end() && !parts_in_use(saves, ids->second)) {
           drop.push_back(name);
         } else {
           ++staying;
@@ -1910,20 +2326,55 @@ void InstallOnce(rex::PathConfig& paths) {
       for (const auto& [name, index] : known) {
         bool present = false;
         for (const Robot& r : robots) present = present || r.name == name;
-        if (!present) robots.push_back({name, fs::path(), index, "BASENJA"});
+        if (present) continue;
+        // looks like the set it is based on, if that can be had
+        std::string base = "BASENJA";
+        const auto st = standards.find(name);
+        if (st != standards.end() && !st->second.base.empty() && standard_ok(st->second.base, paths, root)) base = st->second.base;
+        robots.push_back({name, fs::path(), index, base});
+        if (const auto ids = mod_ids.find(name); ids != mod_ids.end()) {
+          int used = 0;
+          for (const std::string& save : saves) used += std::max(0, CountParts(save, ids->second));
+          AddGoneMod(name, index, used);
+        }
       }
       if (pruned) {
         std::ofstream out(root / "mods_registry.txt");
         for (auto& [name, index] : known) out << index << ' ' << name << '\n';
       }
+      replace_stray_parts(root, paths, known, mod_ids);
+      // The saved robot is drawn with the colours in its save: white for a
+      // mod's own textures, the stock ones while a stock set stands in for it.
+      std::vector<PartPaint> paints;
+      const std::string white(16, char(0xFF));
+      for (const Robot& r : robots) {
+        const auto ids = mod_ids.find(r.name);
+        if (r.full || ids == mod_ids.end()) continue;
+        const bool worn = std::any_of(saves.begin(), saves.end(), [&](const std::string& d) { return CountParts(d, ids->second) > 0; });
+        if (!worn) continue;
+        const StockSet stock = stock_set(r.base, paths, root);
+        for (uint32_t slot = 1; slot <= 10; ++slot) {
+          const std::string& own = stock.looks[slot - 1].paint;
+          paints.push_back(r.models.empty() ? PartPaint{slot, ids->second[slot], white, own} : PartPaint{slot, ids->second[slot], own, white});
+        }
+      }
+      if (!paints.empty())
+        if (const int n = EditSaves(root, [&](std::string& save) { return PaintParts(save, paints); }); n > 0)
+          REXLOG_INFO("[mods] worn parts repainted in {} save(s)", n);
       std::sort(robots.begin(), robots.end(), [](const Robot& x, const Robot& y) { return x.index < y.index; });
       for (const Robot& robot : robots)
-        signature += robot.name + " #" + std::to_string(robot.index) + (robot.models.empty() ? " placeholder" : "") + "\n";
+        signature += robot.name + " #" + std::to_string(robot.index) + (robot.models.empty() ? " placeholder " + robot.base : "") + "\n";
     }
     {
       std::string names;
       for (const Robot& robot : robots)
-        if (!robot.models.empty()) names += robot.name + "\n";
+        if (!robot.models.empty()) {
+          // with its numbers: a robot with another one shows wrong on the other side
+          names += robot.name + " " + std::to_string(robot.index);
+          const int fighter = robot.full ? robot.robot_index : robot.fighter_index;
+          if (fighter >= 0) names += " FIGHTER " + std::to_string(fighter);
+          names += "\n";
+        }
       realsteel::netplay::SetModsSignature(names);
     }
     const fs::path package = root / "0000000000000000" / kTitle / "00000002" / kPackageName;
@@ -1935,8 +2386,8 @@ void InstallOnce(rex::PathConfig& paths) {
     // rebuilds too
     for (const fs::path& p : {paths.update_data_root / "pac" / "misc.pac", paths.update_data_root / "pac" / "string.pac"})
       signature += Utf8(p.filename()) + " " + std::to_string(static_cast<long long>(fs::last_write_time(p).time_since_epoch().count())) + "\n";
-    const bool package_stale = !robots.empty() && read_text(package / "mods_signature.txt") != signature;
-    if (robots.empty() && fs::is_directory(package)) {
+    const bool package_stale = (!robots.empty() || !leagues.empty()) && read_text(package / "mods_signature.txt") != signature;
+    if (robots.empty() && leagues.empty() && fs::is_directory(package)) {
       REXLOG_INFO("[mods] no robots in {}: removing the mod package", Utf8(mods));
       fs::remove_all(package);
     }
@@ -1951,15 +2402,34 @@ void InstallOnce(rex::PathConfig& paths) {
     paths.update_data_root = update_out;
     // full robots' own parts (their stats), for the part-list hook
     g_full_robot_parts.clear();
+    g_fighters_from_parts.clear();
     const auto installed_ids = read_mod_ids(root / "mods_ids.txt");
     for (const Robot& r : robots) {
-      if (!r.full || r.models.empty()) continue;
+      if ((!r.full && r.fighter_index < 0) || r.models.empty()) continue;
       const auto it = installed_ids.find(r.name);
-      if (it != installed_ids.end()) g_full_robot_parts[r.robot_index] = it->second;
+      if (it != installed_ids.end()) g_full_robot_parts[r.full ? r.robot_index : r.fighter_index] = it->second;
+      if (!r.full) g_fighters_from_parts[r.fighter_index] = r.lights;
     }
+    std::vector<Robot> from_parts;
+    for (const Robot& r : robots)
+      if (r.fighter_index >= 0 && !r.models.empty()) from_parts.push_back(as_fighter(r));
     std::vector<const Robot*> full;
     for (const Robot& r : robots)
       if (r.full && !r.models.empty()) full.push_back(&r);
+    for (const Robot& r : from_parts) full.push_back(&r);
+    g_extra_records.clear();
+    if (std::any_of(full.begin(), full.end(), [](const Robot* r) { return IsExtraRobot(uint32_t(r->robot_index)); })) {
+      Archive chetc(package / "pac" / "ch" / "chEtc.pac");
+      for (const Robot* r : full) {
+        if (!IsExtraRobot(uint32_t(r->robot_index))) continue;
+        Node* def = chetc.find("/CHAR/DAT/" + hex4(uint32_t(r->robot_index)));
+        Node* moves = chetc.find("/CHAR/PRO/" + hex4(uint32_t(r->robot_index)));
+        if (def == nullptr || moves == nullptr || def->data.size() < 424 || moves->data.size() < 132) continue;
+        g_extra_records[r->robot_index] = {Bytes(def->data.begin() + 4, def->data.begin() + 424),
+                                           Bytes(moves->data.begin(), moves->data.begin() + 132)};
+      }
+      REXLOG_INFO("[mods] {} fighter(s) beyond the game's own list", g_extra_records.size());
+    }
     merge_full_robot_motions(full);
   } catch (const std::exception& e) {
     REXLOG_ERROR("[mods] not installed: {}", e.what());

@@ -50,11 +50,20 @@ Cheats tab (game speed, cash) and a Language choice (English / Japanese).
 
 MODS
 ----
-Drop a robot folder into mods/ and start the game: see MODDING.md. Delete
-the folder to remove it again.
+Drop a mod's folder into mods/ and start the game. There are robots
+(MODDING.md), arenas (ARENAS.md), tech moves (MOVES.md) and leagues
+(LEAGUES.md), and any of them can bring achievements (ACHIEVEMENTS.md).
+Robots need one of the game's later add-ons, REAL STEEL Add-on 19 or newer.
 
-New arenas for local multiplayer work the same way: see ARENAS.md. THE OLD
-ZOO comes with the game; press RB on the versus screen to change arena.
+To switch a mod off or remove it: HELP AND OPTIONS > GAME OPTIONS, then LB to
+the Mods pages. Removing one there also tidies up saved robots that use it.
+
+THE OLD ZOO, an arena for local multiplayer, comes with the game: press RB on
+the versus screen. So do three tech moves, BLACK FLASH, FIVE POINT CORE
+EXPLODER and DODGE THIS: Assembly Mode > your robot > Customize > Profile >
+Tech Moves. BLACK FLASH flashes: Settings > Graphics > Reduce flashes makes
+the effects of added moves softer.
+
 Y on the robot select turns Equalise on: every robot gets about the same
 battle rating.
 

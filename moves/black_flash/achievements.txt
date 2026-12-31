@@ -1,0 +1,8 @@
+# See docs/achievements.md
+[Overtime]
+description = Achieve a stack of 4 consecutive black flashes.
+stack = 4
+
+[Awakened]
+description = Achieve a stack of 5 consecutive black flashes.
+stack = 5

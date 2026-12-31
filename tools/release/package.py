@@ -24,7 +24,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 
 # (source in the repository, name in the release folder)
-DOCS = [('docs/modding.md', 'MODDING.md'), ('docs/arenas.md', 'ARENAS.md'), ('docs/lobby-server.md', 'LOBBY_SERVER.md'), ('LICENSE', 'LICENSE')]
+DOCS = [('docs/modding.md', 'MODDING.md'), ('docs/arenas.md', 'ARENAS.md'), ('docs/moves.md', 'MOVES.md'),
+        ('docs/achievements.md', 'ACHIEVEMENTS.md'), ('docs/leagues.md', 'LEAGUES.md'), ('docs/lobby-server.md', 'LOBBY_SERVER.md'), ('LICENSE', 'LICENSE')]
 
 
 def common(dest):
@@ -49,13 +50,21 @@ def common(dest):
     shutil.copy(os.path.join(ROOT, 'tools', 'lobby', 'realsteel_lobby.py'), os.path.join(dest, 'tools', 'lobby'))
     os.makedirs(os.path.join(dest, 'mods'), exist_ok=True)
     with open(os.path.join(dest, 'mods', 'README.txt'), 'w', newline='\n') as f:
-        f.write('Mod folders go here: robots (see MODDING.md in the game folder) and arenas\n(see ARENAS.md). To remove a mod, delete its folder.\n')
+        f.write('Mod folders go here: robots (see MODDING.md in the game folder), arenas\n(see ARENAS.md), moves (see MOVES.md) and leagues (see LEAGUES.md). To switch one\noff or remove it, use the Mods page: Help and Options > Game Options, then LB.\n')
     # the example arena, as a player would install it (not the Blender file)
     zoo = os.path.join(ROOT, 'arenas', 'old_zoo')
     os.makedirs(os.path.join(dest, 'mods', 'old_zoo'), exist_ok=True)
     for name in sorted(os.listdir(zoo)):
         if name in ('arena.txt', 'arena.obj', 'arena.mtl', 'README.md') or name.endswith('.png'):
             shutil.copy(os.path.join(zoo, name), os.path.join(dest, 'mods', 'old_zoo', name))
+    # the example moves
+    moves = os.path.join(ROOT, 'moves')
+    for move in sorted(os.listdir(moves)):
+        os.makedirs(os.path.join(dest, 'mods', move), exist_ok=True)
+        for name in ('move.txt', 'animation.txt', 'achievements.txt'):
+            if name == 'achievements.txt' and not os.path.isfile(os.path.join(moves, move, name)):
+                continue
+            shutil.copy(os.path.join(moves, move, name), os.path.join(dest, 'mods', move, name))
 
 
 def vcredist_dir(given):

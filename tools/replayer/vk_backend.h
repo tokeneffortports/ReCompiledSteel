@@ -28,6 +28,22 @@ struct TextureSource {
                      rs::capture::DecodedTexture& out) = 0;
 };
 
+// The impact effect of move mods (fx_shaders.hlsl), as it is this frame.
+struct ImpactFx {
+  bool on = false;                     // off: the pass does not run at all
+  bool prepare = false;                // one may come: everything it needs is made now
+  float at[2] = {0.5f, 0.5f};          // where the blow lands, 0..1 of the picture
+  float centre[2] = {0.5f, 0.5f};      // close-up: the middle of what is shown
+  float face[2] = {0.5f, 0.5f};
+  float eyes = 0.0f;
+  float zoom = 1.0f;
+  float time = 0.0f;                   // seconds since the blow
+  float ink = 0.0f, style = 0.0f;      // drawing frames: how much, which
+  float bolts = 0.0f, warp = 0.0f, cracks = 0.0f, gloom = 0.0f;
+  float seed = 0.0f;
+  float colour[3] = {1.0f, 0.06f, 0.12f};
+};
+
 struct RenderOptions {
   TextureSource* texture_source = nullptr;  // null: use textures_dir dumps
   // In-process path: resolves this session's microcode addresses (see
@@ -271,6 +287,7 @@ class Renderer {
   void SetLowEnd(bool crowd, bool half_textures);
   void ReloadTextures();  // every game texture is decoded again (texture pack on / off)
   void SetAmbientOcclusion(float strength);  // 0 = off
+  void SetImpact(const ImpactFx& fx);        // a move mod's impact effect, per frame
   void SetCamera(float fov_y, float near_z, float far_z);  // the game's main camera, for effects
   // Android pre-rotation on/off (RenderOptions::prerotate); rebuilds the
   // swapchain at the next frame.
@@ -280,6 +297,8 @@ class Renderer {
   // Readbacks (screenshots, recordings) at the internal resolution with the
   // output tone curve, instead of the 1280x720 test picture.
   void SetFullCapture(bool on);
+  // Development, before the first frame: pictures as the window shows them, overlay included.
+  void SetWindowCapture(bool on);
   void SetPostFx(bool fxaa, bool hdr, float peak_nits, float paper_nits);
   bool HdrActive() const;
   void SetPictureAspect(float aspect);

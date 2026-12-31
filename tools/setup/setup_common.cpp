@@ -99,7 +99,13 @@ bool PlanFromArgs(const Args& args, Plan* plan, std::string* error) {
   }
   if (!args.game.empty()) plan->game = args.game;
   if (!args.update.empty()) plan->update = args.update;
-  if (!args.addons.empty()) plan->addons = AddonsIn(args.addons);
+  if (!args.addons.empty()) {
+    plan->addons = AddonsIn(args.addons);
+    if (plan->addons.empty()) {
+      if (error) *error = "No Real Steel add-ons under " + args.addons.string();
+      return false;
+    }
+  }
   plan->dest = args.dest.empty() ? ProgramDir() : args.dest;
   plan->user_root = args.user_root;
   if (plan->game.empty()) {
@@ -150,7 +156,8 @@ int RunImportConsole(const Args& args) {
     std::printf("No supported game found under %s\n", args.fighters.string().c_str());
     return 1;
   }
-  std::printf("Found %s: %zu fighter(s)\n", found.game.c_str(), found.fighters.size());
+  std::printf("Found %s: %zu fighter(s)%s\n", found.game.c_str(), found.fighters.size(),
+              found.arenas.empty() ? "" : (", the arena " + found.arenas[0]).c_str());
   std::fflush(stdout);
   std::string error;
   const bool ok = rs::primport::Import(
@@ -164,7 +171,12 @@ int RunImportConsole(const Args& args) {
     std::printf("FAILED: %s\n", error.c_str());
     return 1;
   }
-  std::printf("Done: the fighters are in character select the next time the game starts.\n");
+  if (!ModAddonInstalled(user_root))
+    std::printf("Done, but the fighters need one of Real Steel's later add-ons (REAL STEEL Add-on 19 or newer)\n"
+                "and none is installed: until you install one, the game leaves the fighters out.\n");
+  else
+    std::printf("Done: the fighters are in character select the next time the game starts.\n");
+  if (!found.arenas.empty()) std::printf("The arena is in local multiplayer: RB on the versus screen changes the arena.\n");
   return 0;
 }
 

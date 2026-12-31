@@ -22,5 +22,5 @@
     "Android devices other than the Retroid Pocket Nova",
     "Steam Deck testing"
   ],
-  "notes": "Any resolution and screen shape (16:9, 16:10, 21:9, 4:3), 60 fps on Steam Deck and Retroid Pocket Nova, settings inside the game's own menus, achievements, all 18 add-ons, keyboard and touch controls. Online multiplayer works again through the game's own Xbox Live code over community lobby servers, LAN or direct IP. Robot mods load from a mods folder."
+  "notes": "Any resolution and screen shape (16:9, 16:10, 21:9, 4:3), 60 fps on Steam Deck and Retroid Pocket Nova, settings inside the game's own menus, achievements, all 22 add-ons, keyboard and touch controls. Online multiplayer works again through the game's own Xbox Live code over community lobby servers, LAN or direct IP. Robot mods load from a mods folder."
 }

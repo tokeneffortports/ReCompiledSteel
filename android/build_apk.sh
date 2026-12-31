@@ -82,7 +82,7 @@ done
     "$SRC/tools/setup/stfs.cpp" "$SRC/tools/setup/install.cpp" "$SCRIPT_DIR/native/setup_jni.cpp" \
     "$SRC/tools/primport/primport_core.cpp" "$SRC/tools/primport/primport_model.cpp" \
     "$SRC/tools/primport/primport_icons.cpp" "$SRC/tools/primport/primport_motion.cpp" \
-    "$SRC/tools/primport/primport.cpp" -llog
+    "$SRC/tools/primport/primport_arena.cpp" "$SRC/tools/primport/primport.cpp" -llog
 "$STRIP" --strip-debug "$WORK/pkg/lib/arm64-v8a/librssetup.so"
 cp "$WORK/dex/classes.dex" "$WORK/pkg/"
 # Our licence and the third-party notices the libraries need, as on the PC.
@@ -92,6 +92,12 @@ cp "$SRC/packaging/licenses/"* "$WORK/pkg/assets/licenses/"
 # The example arena (BundledMods.java unpacks it).
 mkdir -p "$WORK/pkg/assets/mods/old_zoo"
 cp "$SRC/arenas/old_zoo/"{arena.txt,arena.obj,arena.mtl,README.md} "$SRC/arenas/old_zoo/"*.png "$WORK/pkg/assets/mods/old_zoo/"
+# ... and the example moves
+for move in "$SRC"/moves/*/; do
+  mkdir -p "$WORK/pkg/assets/mods/$(basename "$move")"
+  cp "$move"{move.txt,animation.txt} "$WORK/pkg/assets/mods/$(basename "$move")/"
+  [ ! -f "${move}achievements.txt" ] || cp "${move}achievements.txt" "$WORK/pkg/assets/mods/$(basename "$move")/"
+done
 ls -la "$WORK/pkg/lib/arm64-v8a"
 
 echo "== Assembling, aligning, signing =="

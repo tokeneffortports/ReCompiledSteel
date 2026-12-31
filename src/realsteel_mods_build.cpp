@@ -260,6 +260,12 @@ std::vector<std::string> read_lines(const fs::path& path) {
 
 }  // namespace
 
+std::array<double, 4> PartTextureRect(int slot) {
+  for (const PartDef& def : part_defs())
+    if (def.slot == slot) return def.rect;
+  return {0.0, 0.0, 1.0, 1.0};
+}
+
 RobotSource::RobotSource(fs::path folder) : folder_(std::move(folder)) {}
 RobotSource::~RobotSource() = default;
 

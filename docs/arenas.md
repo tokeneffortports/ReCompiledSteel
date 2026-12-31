@@ -23,11 +23,14 @@ on the versus screen until the arena's sign shows.
 - Mod arenas are only offered in local multiplayer. The career, online matches
   and the arena the game picks by itself never use them, and saves don't refer
   to them, so an arena can be added or deleted at any time.
-- The game has room for **nine** extra arenas. Folders are taken in the order
-  the game finds them; any that don't fit are named in a message.
+- The game has room for **nine** extra arenas. Any that don't fit are named in
+  a message. `id = 1` to `9` in `arena.txt` asks for a certain place, see
+  [Ids](modding.md#ids).
 - An arena that can't be loaded is left out, and a message at the bottom of the
   screen says why. The other arenas and the robots still load.
-- To remove an arena, delete its folder.
+- An arena can bring achievements, see [achievements.md](achievements.md).
+- To switch an arena off or remove it, use the
+  [Mods page](modding.md#the-mods-page), or delete its folder.
 
 ## Making one in Blender
 

@@ -7,6 +7,7 @@
 // screen that kept the pointer still shows the latest text.
 
 #include "realsteel_ui_text.h"
+#include "realsteel_mods_leagues.h"
 #include "realsteel_versus.h"
 
 #include <chrono>
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -200,6 +202,19 @@ bool Lookup(PPCContext& ctx, uint8_t* base, void (*original)(PPCContext&, uint8_
 }
 }  // namespace
 
+int realsteel::ui_text::ChosenStage() { return g_chosen_stage.load(); }
+
+std::string realsteel::ui_text::Get(PPCContext& ctx, uint8_t* base, uint32_t id) {
+  PPCContext c = ctx;
+  c.r1.u32 -= 256;   // below the caller's frame
+  c.lr = 0;
+  c.r4.u64 = id;
+  sub_82098EA8(c, base);
+  std::string text;
+  for (uint32_t at = c.r3.u32; at != 0 && base[at] != 0 && text.size() < 128; ++at) text.push_back(char(std::toupper(base[at])));
+  return text;
+}
+
 // The string manager's lookup in the class the game actually uses (vtable
 // 0x82000E0C, slot 5: tables picked by id range, 20000+ menus, 25000+
 // help, 30000+ misc) - and the base class's (vtable 0x820023A0, slot 6).
@@ -215,4 +230,14 @@ extern "C" REX_FUNC(sub_82098EA8) {
 extern "C" REX_FUNC(sub_82157790) {
   __imp__sub_82157790(ctx, base);
   realsteel::ui_text::g_chosen_stage.store(int(ctx.r3.u32));
+  // A mod's league in a mod's arena: every opponent's record names the place.
+  for (uint32_t record = 9; record <= 14; ++record) {
+    const int arena = realsteel::mods::LeagueArena(int(record));
+    if (arena == 0) continue;
+    const uint32_t tables = REX_LOAD_U32(0x824AFD34);
+    const uint32_t stages = tables == 0 ? 0 : REX_LOAD_U32(tables + 1632);
+    const uint32_t opponents = stages == 0 ? 0 : REX_LOAD_U32(stages + record * 12 + 8);
+    if (opponents == 0) continue;
+    for (uint32_t i = 0; i < 4; ++i) REX_STORE_U32(opponents + i * 112 + 40, uint32_t(arena));
+  }
 }

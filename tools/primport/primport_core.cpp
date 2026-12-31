@@ -360,10 +360,10 @@ bool Archive::children(const std::string& path, std::vector<std::pair<std::strin
 }
 
 // --- JBOY ------------------------------------------------------------------
-Model::Model(Bytes d) : data(std::move(d)) {
+Model::Model(Bytes d, bool stage) : data(std::move(d)) {
   if (data.size() < 0x40 || std::memcmp(data.data(), "JBOY", 4) != 0) throw Error("not a JBOY model");
   const uint8_t* p = data.data();
-  pr = be32(p + 8) != 0;
+  pr = stage || be32(p + 8) != 0;
   const uint32_t mesh_count = be32(p + 0x18) & 0x7FFFFFFF, mesh_table = be32(p + 0x1C);
   bone_count = be32(p + 0x20);
   texture_count = be32(p + 0x24);

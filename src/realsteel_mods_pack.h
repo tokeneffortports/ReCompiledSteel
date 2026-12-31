@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,9 +34,27 @@ void AddNotice(const std::string& text);
 // Folder of the newest official add-on package (empty: none installed).
 std::filesystem::path AddonFolder(const std::filesystem::path& user_data_root);
 
+// The game's own robot database ends at index 224 (225 means "nobody").
+// Full robots that name no index get one from here on; their records live in
+// memory of our own (realsteel_robots.cpp).
+constexpr int kFirstExtraRobot = 226, kExtraRobots = 150;
+inline bool IsExtraRobot(uint32_t index) {
+  return index >= uint32_t(kFirstExtraRobot) && index < uint32_t(kFirstExtraRobot + kExtraRobots);
+}
+struct RobotRecords {
+  std::vector<uint8_t> definition, moves;   // 420 and 132 bytes, little-endian as in chEtc.pac
+};
+const std::map<int, RobotRecords>& ExtraRobotRecords();
+
 // Robot indices of the installed full robots (kind = full), for the robot
 // database hook to enable (realsteel_robots.cpp).
 std::vector<int> FullRobotIndices();
+// A fighter put together from a mod's parts ("fighter = yes").
+bool FighterFromParts(int robot_index);
+// The tech moves its robot.txt names (upper case; an empty one: as it is).
+const std::vector<std::string>& FighterMoves(int robot_index);
+// The colour of such a fighter's lights, 0xRRGGBB.
+uint32_t FighterLights(int robot_index);
 
 // True for a full robot that stays out of character select (robot.txt
 // select = 0: e.g. a boosted copy that only fights in a single-player stage).

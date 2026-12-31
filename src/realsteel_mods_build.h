@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -21,6 +22,10 @@
 #include <vector>
 
 namespace realsteel::mods {
+
+// Where a part's own texture sits in the texture space its model uses
+// (left, top, width, height), slot 1..7.
+std::array<double, 4> PartTextureRect(int slot);
 
 class RobotSource {
  public:

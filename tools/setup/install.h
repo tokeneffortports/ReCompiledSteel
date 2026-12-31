@@ -35,10 +35,14 @@ struct Scan {
 };
 Scan ScanFolder(const std::filesystem::path& dir);
 
-// Add-ons directly inside |dir| (or |dir| itself): package files, and folders
+// Add-ons anywhere inside |dir| (or |dir| itself): package files, and folders
 // an add-on was already unpacked into (info/catalog.dlc inside). An add-on that
 // is there both ways is listed once, as the package.
 std::vector<std::filesystem::path> AddonsIn(const std::filesystem::path& dir);
+
+// Whether an add-on that robots and imported fighters can be built on is
+// installed under |user_root| (empty: the default): number 19 or later.
+bool ModAddonInstalled(const std::filesystem::path& user_root);
 
 // Where the game keeps saves and add-ons.
 std::filesystem::path DefaultUserRoot();

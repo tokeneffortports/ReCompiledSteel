@@ -1,0 +1,18 @@
+[New Blood]
+description = Win your first fight in the league at THE OLD ZOO.
+win = 1
+mode = league
+arena = THE OLD ZOO
+
+[Antivenom]
+description = Knock out BLACK MAMBA in a league fight.
+win = 1
+against = BLACK MAMBA
+mode = league
+finish = knockout
+
+[Cracked the Vessel]
+description = Beat VESSEL, the boss of the NEW BLOOD LEAGUE.
+win = 1
+against = VESSEL
+mode = league

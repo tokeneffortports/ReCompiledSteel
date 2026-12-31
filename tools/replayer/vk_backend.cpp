@@ -33,6 +33,7 @@
 #include <map>
 #include <set>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace rs::vk {
@@ -317,6 +318,24 @@ class Backend {
   VkDescriptorSet present_set_ = VK_NULL_HANDLE;
   VkPipelineLayout present_layout_ = VK_NULL_HANDLE;
   VkPipeline present_pipeline_ = VK_NULL_HANDLE;
+  // Impact effect of move mods (RunFx).
+  struct FxPush {   // as in fx_shaders.hlsl
+    float size[2], at[2], centre[2], zoom, time, ink, style, bolts, warp, cracks, gloom, seed, colour[3], aspect,
+        near_z, far_z, tan_y, has_mask, eyes, face[2];
+  };
+  ImpactFx fx_;
+  bool fx_failed_ = false, fx_mask_ready_ = false;
+  VkDescriptorSetLayout fx_dsl_ = VK_NULL_HANDLE;
+  VkDescriptorPool fx_pool_ = VK_NULL_HANDLE;
+  VkDescriptorSet fx_sets_[2] = {};
+  VkPipelineLayout fx_layout_ = VK_NULL_HANDLE;
+  VkPipeline fx_pipeline_[2] = {};        // mask, picture
+  VkSampler fx_sampler_ = VK_NULL_HANDLE;
+  VkImage fx_image_[2] = {};              // a copy of the picture, the mask
+  VkDeviceMemory fx_mem_[2] = {};
+  VkImageView fx_view_[2] = {};
+  uint32_t fx_w_ = 0, fx_h_ = 0;
+  VkImageView fx_bound_depth_ = VK_NULL_HANDLE;
   // Ambient occlusion pass (RunAmbientOcclusion).
   bool EnsureAoResources(VkFormat color_format);
   VkDescriptorSetLayout ao_dsl_ = VK_NULL_HANDLE;
@@ -435,13 +454,15 @@ class Backend {
     VkPhysicalDeviceMemoryProperties mem_props;
     vkGetPhysicalDeviceMemoryProperties(phys_, &mem_props);
     uint32_t type = UINT32_MAX;
-    for (uint32_t i = 0; i < mem_props.memoryTypeCount; ++i) {
+    // Cached if there is such memory: reading any other is very slow.
+    for (const VkMemoryPropertyFlags cached : {VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_CACHED_BIT), VkMemoryPropertyFlags(0)}) {
       const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-      if ((req.memoryTypeBits & (1u << i)) &&
-          (mem_props.memoryTypes[i].propertyFlags & want) == want) {
-        type = i;
-        break;
+                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | cached;
+      for (uint32_t i = 0; i < mem_props.memoryTypeCount && type == UINT32_MAX; ++i) {
+        if ((req.memoryTypeBits & (1u << i)) &&
+            (mem_props.memoryTypes[i].propertyFlags & want) == want) {
+          type = i;
+        }
       }
     }
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -463,6 +484,7 @@ class Backend {
                       &readback_img_, &readback_img_mem_);
   }
   VkFormat sc_format_ = VK_FORMAT_B8G8R8A8_UNORM;
+  bool capture_window_ = false, sc_readable_ = false, window_shot_ = false;   // SetWindowCapture
   uint32_t hdr_mode_ = 0;            // 0 SDR, 1 HDR10 (PQ), 2 scRGB
   bool surface_lost_ = false;         // VK_ERROR_SURFACE_LOST_KHR seen
   bool have_colorspace_ext_ = false;  // VK_EXT_swapchain_colorspace
@@ -555,6 +577,10 @@ class Backend {
   }
   bool HdrActive() const { return hdr_mode_ != 0; }
   void SetFullCapture(bool on) { capture_full_ = on; }
+  void SetWindowCapture(bool on) {
+    if (on != capture_window_) swapchain_dirty_ = true;
+    capture_window_ = on;
+  }
   void ReplaceAndroidWindow(void* native_window) {
     if (device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(device_);
     DestroySwapchain();
@@ -580,6 +606,10 @@ class Backend {
     }
   }
   void ReloadTextures() { texture_reload_ = true; }  // e.g. a texture pack switched on / off
+  void SetImpact(const ImpactFx& fx) {
+    if (fx.on && !fx_.on) fx_bound_depth_ = VK_NULL_HANDLE;   // the surface may be another one by now
+    fx_ = fx;
+  }
   void SetAmbientOcclusion(float strength) { options_.ao_strength = std::max(0.0f, std::min(1.0f, strength)); }
   void SetCamera(float fov_y, float near_z, float far_z) {
     if (fov_y > 0.05f && fov_y < 3.0f && near_z > 0.0f && far_z > near_z) {
@@ -879,6 +909,14 @@ class Backend {
     retired_images_.clear();
   }
 
+  bool EnsureFxResources();
+  void WriteFxSet(uint32_t set, VkImageView second, VkImageLayout layout);
+  void DestroyFxImages();
+  void DestroyFx();
+  void DrawFx(uint32_t pass, VkImageView target);
+  void FxBarrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to);
+  void RunFxMask(RtEntry* rt);
+  void RunFx(RtEntry* rt);
   void RunAmbientOcclusion(RtEntry* rt);  // (defined with EnsureAoResources)
   RtEntry* GetRt(uint64_t key, uint32_t need_w = kAttachW,
                  uint32_t need_h = kAttachH);
@@ -1674,13 +1712,15 @@ bool Backend::CreateTargets() {
   VkPhysicalDeviceMemoryProperties mem_props;
   vkGetPhysicalDeviceMemoryProperties(phys_, &mem_props);
   uint32_t type = UINT32_MAX;
-  for (uint32_t i = 0; i < mem_props.memoryTypeCount; ++i) {
+  // Cached if there is such memory: reading any other is very slow.
+  for (const VkMemoryPropertyFlags cached : {VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_CACHED_BIT), VkMemoryPropertyFlags(0)}) {
     const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    if ((req.memoryTypeBits & (1u << i)) &&
-        (mem_props.memoryTypes[i].propertyFlags & want) == want) {
-      type = i;
-      break;
+                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | cached;
+    for (uint32_t i = 0; i < mem_props.memoryTypeCount && type == UINT32_MAX; ++i) {
+      if ((req.memoryTypeBits & (1u << i)) &&
+          (mem_props.memoryTypes[i].propertyFlags & want) == want) {
+        type = i;
+      }
     }
   }
   VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -2865,6 +2905,8 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   uint64_t cur_key = 0;  // guest RT surface ptr; 0 = boot default
   RtEntry* final_rt = GetRt(0);
   bool ao_done = false;  // ambient occlusion ran this frame
+  fx_mask_ready_ = false;
+  if (fx_.prepare) EnsureFxResources();
   RtEntry* cur_rt = final_rt;
   RtEntry* last_draw_rt = final_rt;  // presented surface = last drawn into
   if (final_rt == nullptr) return false;
@@ -4119,6 +4161,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     pass_resumable = true;
     // Ambient occlusion (option): once a frame, on the 3D scene, before the
     // game's first copy of it.
+    if (fx_.on && !fx_mask_ready_ && cur_rt == final_rt) RunFxMask(cur_rt);
     if (options_.ao_strength > 0.0f && frame_is_scene_ && !ao_done && cur_rt == final_rt) {
       ao_done = true;
       RunAmbientOcclusion(cur_rt);
@@ -4494,6 +4537,9 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     draw_list_once_ = false;
   }
 
+  if (fx_.on)
+    RunFx(last_draw_rt->width < kWidth || last_draw_rt->height < kHeight ? final_rt : last_draw_rt);
+
   // Copy out the full-frame render target and write the BMP.
   {
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -4703,11 +4749,38 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     DrawOverlay();
     vkCmdEndRendering(cmd_);
 
+    // Development (SetWindowCapture): the picture as the window shows it,
+    // overlay included, takes the place of the plain readback.
+    const bool window_shot =
+        capture_window_ && want_rgba && sc_readable_ &&
+        (sc_format_ == VK_FORMAT_B8G8R8A8_UNORM || sc_format_ == VK_FORMAT_R8G8B8A8_UNORM) &&
+        EnsureCaptureBuffer(VkDeviceSize(sc_image_extent_.width) * sc_image_extent_.height * 4);
+    if (window_shot) {
+      VkImageMemoryBarrier2 rb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+      rb.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+      rb.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+      rb.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+      rb.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+      rb.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+      rb.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      rb.image = sc;
+      rb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      dep.imageMemoryBarrierCount = 1;
+      dep.pImageMemoryBarriers = &rb;
+      vkCmdPipelineBarrier2(cmd_, &dep);
+      VkBufferImageCopy whole{};
+      whole.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      whole.imageExtent = {sc_image_extent_.width, sc_image_extent_.height, 1};
+      vkCmdCopyImageToBuffer(cmd_, sc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, capture_buf_, 1, &whole);
+      window_shot_ = true;
+    }
+
     VkImageMemoryBarrier2 to_present{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     to_present.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     to_present.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
     to_present.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    to_present.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    to_present.oldLayout = window_shot ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                                       : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     to_present.image = sc;
     to_present.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -4813,6 +4886,20 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     std::printf("[vk] frame %llu: drawn=%u skipped=%u indexed=%u resolves=%zu\n",
                 static_cast<unsigned long long>(frame.index), drawn, skipped,
                 indexed, frame.resolves.size());
+    return true;
+  }
+  if (std::exchange(window_shot_, false)) {
+    void* p = nullptr;
+    VK_CHECK(vkMapMemory(device_, capture_mem_, 0, VK_WHOLE_SIZE, 0, &p));
+    shot_w_ = sc_image_extent_.width;
+    shot_h_ = sc_image_extent_.height;
+    rgba.resize(size_t(shot_w_) * shot_h_ * 4);
+    std::memcpy(rgba.data(), p, rgba.size());
+    vkUnmapMemory(device_, capture_mem_);
+    for (size_t i = 0; i < rgba.size(); i += 4) {
+      if (sc_format_ == VK_FORMAT_B8G8R8A8_UNORM) std::swap(rgba[i], rgba[i + 2]);
+      rgba[i + 3] = 255;
+    }
     return true;
   }
   void* readback_ptr = nullptr;
@@ -5032,6 +5119,7 @@ Backend::~Backend() {
     if (overlay_pipeline_) vkDestroyPipeline(device_, overlay_pipeline_, nullptr);
     if (overlay_layout_) vkDestroyPipelineLayout(device_, overlay_layout_, nullptr);
     if (overlay_pool_) vkDestroyDescriptorPool(device_, overlay_pool_, nullptr);
+    DestroyFx();
     if (present_pipeline_) vkDestroyPipeline(device_, present_pipeline_, nullptr);
     if (present_layout_) vkDestroyPipelineLayout(device_, present_layout_, nullptr);
     if (present_pool_) vkDestroyDescriptorPool(device_, present_pool_, nullptr);
@@ -5352,6 +5440,8 @@ bool Backend::CreateSwapchain() {
   sci.imageExtent = sc_image_extent_;
   sci.imageArrayLayers = 1;
   sci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+  sc_readable_ = capture_window_ && (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+  if (sc_readable_) sci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   sci.preTransform = caps.currentTransform;
 #if defined(__ANDROID__)
@@ -5715,6 +5805,285 @@ void Backend::RunAmbientOcclusion(RtEntry* rt) {
   // them again.
   vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 4, sets_, 0, nullptr);
   vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 4, 1, &cset_, 0, nullptr);
+}
+
+// The impact effect of move mods (2026-12-31): see fx_shaders.hlsl. A mask of
+// the robots from the scene's depth while that is still there, then one pass
+// over the finished picture. Everything is made the first time one plays.
+bool Backend::EnsureFxResources() {
+  if (fx_failed_) return false;
+  if (fx_dsl_ == VK_NULL_HANDLE) {
+    VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+    sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VK_CHECK(vkCreateSampler(device_, &sci, nullptr, &fx_sampler_));
+    VkDescriptorSetLayoutBinding b[3] = {};
+    for (uint32_t i = 0; i < 3; ++i) {
+      b[i].binding = i;
+      b[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER;
+      b[i].descriptorCount = 1;
+      b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dli.bindingCount = 3;
+    dli.pBindings = b;
+    VK_CHECK(vkCreateDescriptorSetLayout(device_, &dli, nullptr, &fx_dsl_));
+    const VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4}, {VK_DESCRIPTOR_TYPE_SAMPLER, 2}};
+    VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dpi.maxSets = 2;
+    dpi.poolSizeCount = 2;
+    dpi.pPoolSizes = ps;
+    VK_CHECK(vkCreateDescriptorPool(device_, &dpi, nullptr, &fx_pool_));
+    const VkDescriptorSetLayout layouts[2] = {fx_dsl_, fx_dsl_};
+    VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    dai.descriptorPool = fx_pool_;
+    dai.descriptorSetCount = 2;
+    dai.pSetLayouts = layouts;
+    VK_CHECK(vkAllocateDescriptorSets(device_, &dai, fx_sets_));
+    const VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(FxPush)};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &fx_dsl_;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &range;
+    VK_CHECK(vkCreatePipelineLayout(device_, &pli, nullptr, &fx_layout_));
+  }
+  const uint32_t w = SW(kWidth), h = SH(kHeight);
+  if (fx_w_ != w || fx_h_ != h) {
+    WaitFlight();
+    DestroyFxImages();
+    const VkFormat formats[2] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8_UNORM};   // the picture, the mask
+    for (uint32_t i = 0; i < 2; ++i) {
+      if (!AllocImage(device_, phys_, w, h, formats[i],
+                      VK_IMAGE_USAGE_SAMPLED_BIT | (i == 0 ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT),
+                      &fx_image_[i], &fx_mem_[i])) {
+        fx_image_[i] = VK_NULL_HANDLE;
+        DestroyFxImages();
+        fx_failed_ = true;
+        return false;
+      }
+      VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+      vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+      vci.image = fx_image_[i];
+      vci.format = formats[i];
+      vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      VK_CHECK(vkCreateImageView(device_, &vci, nullptr, &fx_view_[i]));
+    }
+    fx_w_ = w;
+    fx_h_ = h;
+    WriteFxSet(1, fx_view_[1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    fx_bound_depth_ = VK_NULL_HANDLE;
+  }
+  if (fx_pipeline_[1] != VK_NULL_HANDLE) return true;
+  VkShaderModule mods[3] = {};
+  const std::pair<const uint32_t*, size_t> spirv[3] = {
+      {kFxVSSpv, sizeof(kFxVSSpv)}, {kFxMaskPSSpv, sizeof(kFxMaskPSSpv)}, {kFxPSSpv, sizeof(kFxPSSpv)}};
+  for (uint32_t i = 0; i < 3; ++i) {
+    VkShaderModuleCreateInfo mci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mci.codeSize = spirv[i].second;
+    mci.pCode = spirv[i].first;
+    VK_CHECK(vkCreateShaderModule(device_, &mci, nullptr, &mods[i]));
+  }
+  VkPipelineShaderStageCreateInfo st[2] = {};
+  st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+  st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+  st[0].module = mods[0];
+  st[0].pName = "vs_main";
+  st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+  VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+  ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+  vp.viewportCount = vp.scissorCount = 1;
+  VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+  rs.polygonMode = VK_POLYGON_MODE_FILL;
+  rs.cullMode = VK_CULL_MODE_NONE;
+  rs.lineWidth = 1.0f;
+  VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+  ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+  VkPipelineColorBlendAttachmentState att{};
+  VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+  cb.attachmentCount = 1;
+  cb.pAttachments = &att;
+  const VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+  VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+  ds.dynamicStateCount = 2;
+  ds.pDynamicStates = dyn;
+  VkFormat format = VK_FORMAT_R8_UNORM;
+  VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+  ri.colorAttachmentCount = 1;
+  ri.pColorAttachmentFormats = &format;
+  VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+  pci.pNext = &ri;
+  pci.stageCount = 2;
+  pci.pStages = st;
+  pci.pVertexInputState = &vi;
+  pci.pInputAssemblyState = &ia;
+  pci.pViewportState = &vp;
+  pci.pRasterizationState = &rs;
+  pci.pMultisampleState = &ms;
+  pci.pColorBlendState = &cb;
+  pci.pDynamicState = &ds;
+  pci.layout = fx_layout_;
+  VkResult r = VK_SUCCESS;
+  for (uint32_t i = 0; i < 2 && r == VK_SUCCESS; ++i) {
+    st[1].module = mods[1 + i];
+    st[1].pName = i == 0 ? "ps_mask" : "ps_main";
+    format = i == 0 ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+    att.colorWriteMask = i == 0 ? 0xF : 0x7;   // the picture's alpha stays
+    r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pci, nullptr, &fx_pipeline_[i]);
+  }
+  for (VkShaderModule m : mods) vkDestroyShaderModule(device_, m, nullptr);
+  if (r != VK_SUCCESS) {
+    std::printf("[vk] impact effect pipeline creation failed: %d\n", int(r));
+    for (VkPipeline& p : fx_pipeline_) {
+      if (p != VK_NULL_HANDLE) vkDestroyPipeline(device_, p, nullptr);
+      p = VK_NULL_HANDLE;
+    }
+    fx_failed_ = true;
+    return false;
+  }
+  return true;
+}
+
+// Set 0 (mask pass) or 1 (picture pass): the picture's copy and one more image.
+void Backend::WriteFxSet(uint32_t set, VkImageView second, VkImageLayout layout) {
+  VkDescriptorImageInfo img[3] = {};
+  img[0].imageView = fx_view_[0];
+  img[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  img[1].imageView = second;
+  img[1].imageLayout = layout;
+  img[2].sampler = fx_sampler_;
+  VkWriteDescriptorSet w[3] = {};
+  for (uint32_t i = 0; i < 3; ++i) {
+    w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    w[i].dstSet = fx_sets_[set];
+    w[i].dstBinding = i;
+    w[i].descriptorCount = 1;
+    w[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER;
+    w[i].pImageInfo = &img[i];
+  }
+  vkUpdateDescriptorSets(device_, 3, w, 0, nullptr);
+}
+
+void Backend::DestroyFxImages() {
+  for (uint32_t i = 0; i < 2; ++i) {
+    if (fx_view_[i]) vkDestroyImageView(device_, fx_view_[i], nullptr);
+    if (fx_image_[i]) vkDestroyImage(device_, fx_image_[i], nullptr);
+    if (fx_mem_[i]) vkFreeMemory(device_, fx_mem_[i], nullptr);
+    fx_view_[i] = VK_NULL_HANDLE;
+    fx_image_[i] = VK_NULL_HANDLE;
+    fx_mem_[i] = VK_NULL_HANDLE;
+  }
+  fx_w_ = fx_h_ = 0;
+}
+
+void Backend::DestroyFx() {
+  DestroyFxImages();
+  for (VkPipeline& p : fx_pipeline_) if (p) vkDestroyPipeline(device_, p, nullptr);
+  if (fx_layout_) vkDestroyPipelineLayout(device_, fx_layout_, nullptr);
+  if (fx_pool_) vkDestroyDescriptorPool(device_, fx_pool_, nullptr);
+  if (fx_dsl_) vkDestroyDescriptorSetLayout(device_, fx_dsl_, nullptr);
+  if (fx_sampler_) vkDestroySampler(device_, fx_sampler_, nullptr);
+}
+
+void Backend::DrawFx(uint32_t pass, VkImageView target) {
+  const uint32_t w = SW(kWidth), h = SH(kHeight);
+  const VkViewport viewport{0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f};
+  const VkRect2D scissor{{0, 0}, {w, h}};
+  FxPush push{};
+  push.size[0] = float(w);
+  push.size[1] = float(h);
+  for (int i = 0; i < 2; ++i) {
+    push.at[i] = fx_.at[i];
+    push.centre[i] = fx_.centre[i];
+    push.face[i] = fx_.face[i];
+  }
+  push.zoom = std::max(1.0f, fx_.zoom);
+  push.time = fx_.time;
+  push.ink = fx_.ink;
+  push.style = fx_.style;
+  push.bolts = fx_.bolts;
+  push.warp = fx_.warp;
+  push.cracks = fx_.cracks;
+  push.gloom = fx_.gloom;
+  push.seed = fx_.seed;
+  for (int i = 0; i < 3; ++i) push.colour[i] = fx_.colour[i];
+  push.aspect = options_.picture_aspect > 0.0f ? options_.picture_aspect : 16.0f / 9.0f;
+  push.near_z = camera_near_;
+  push.far_z = camera_far_;
+  push.tan_y = std::tan(camera_fov_y_ * 0.5f);
+  push.eyes = fx_.eyes;
+  push.has_mask = fx_mask_ready_ ? 1.0f : 0.0f;
+  VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  color.imageView = target;
+  color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+  color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  ri.renderArea = {{0, 0}, {w, h}};
+  ri.layerCount = 1;
+  ri.colorAttachmentCount = 1;
+  ri.pColorAttachments = &color;
+  vkCmdBeginRendering(cmd_, &ri);
+  vkCmdSetViewport(cmd_, 0, 1, &viewport);
+  vkCmdSetScissor(cmd_, 0, 1, &scissor);
+  vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, fx_pipeline_[pass]);
+  vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, fx_layout_, 0, 1, &fx_sets_[pass], 0, nullptr);
+  vkCmdPushConstants(cmd_, fx_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+  vkCmdDraw(cmd_, 3, 1, 0, 0);
+  vkCmdEndRendering(cmd_);
+}
+
+void Backend::FxBarrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to) {
+  // Rare and short: simply everything before it, everything after it.
+  VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+  b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+  b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+  b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+  b.oldLayout = from;
+  b.newLayout = to;
+  b.image = image;
+  b.subresourceRange = {aspect, 0, 1, 0, 1};
+  VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+  dep.imageMemoryBarrierCount = 1;
+  dep.pImageMemoryBarriers = &b;
+  vkCmdPipelineBarrier2(cmd_, &dep);
+}
+
+void Backend::RunFxMask(RtEntry* rt) {
+  if (rt == nullptr || rt->depth == VK_NULL_HANDLE || !rt->depth_ready || !EnsureFxResources()) return;
+  if (fx_bound_depth_ != rt->depth_view) {
+    WaitFlight();
+    WriteFxSet(0, rt->depth_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    fx_bound_depth_ = rt->depth_view;
+  }
+  FxBarrier(rt->depth, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  FxBarrier(fx_image_[1], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+  DrawFx(0, fx_view_[1]);
+  FxBarrier(fx_image_[1], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  FxBarrier(rt->depth, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+  fx_mask_ready_ = true;
+  // As after the ambient occlusion: the game's draws need their sets back.
+  vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 4, sets_, 0, nullptr);
+  vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 4, 1, &cset_, 0, nullptr);
+}
+
+void Backend::RunFx(RtEntry* rt) {
+  if (rt == nullptr || rt->color == VK_NULL_HANDLE || !EnsureFxResources()) return;
+  FxBarrier(rt->color, VK_IMAGE_ASPECT_COLOR_BIT, rt->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+  FxBarrier(fx_image_[0], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  VkImageCopy copy{};
+  copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  copy.extent = {SW(kWidth), SH(kHeight), 1};
+  vkCmdCopyImage(cmd_, rt->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, fx_image_[0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+  FxBarrier(fx_image_[0], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  FxBarrier(rt->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+  if (!fx_mask_ready_)   // bound all the same
+    FxBarrier(fx_image_[1], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  DrawFx(1, rt->color_view);
+  rt->layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 }
 
 bool Backend::EnsurePresentResources() {
@@ -6237,6 +6606,7 @@ void Renderer::SetLiveOptions(uint32_t internal_width, uint32_t internal_height,
 void Renderer::SetVsync(bool vsync) { AsBackend(backend_)->SetVsync(vsync); }
 void Renderer::SetPrerotate(bool on) { AsBackend(backend_)->SetPrerotate(on); }
 void Renderer::ReloadTextures() { AsBackend(backend_)->ReloadTextures(); }
+void Renderer::SetImpact(const ImpactFx& fx) { AsBackend(backend_)->SetImpact(fx); }
 void Renderer::SetAmbientOcclusion(float strength) { AsBackend(backend_)->SetAmbientOcclusion(strength); }
 void Renderer::SetCamera(float fov_y, float near_z, float far_z) {
   AsBackend(backend_)->SetCamera(fov_y, near_z, far_z);
@@ -6248,6 +6618,7 @@ void Renderer::SetQuality(bool msaa, uint32_t anisotropy, float sharpen) {
   AsBackend(backend_)->SetQuality(msaa, anisotropy, sharpen);
 }
 void Renderer::SetFullCapture(bool on) { AsBackend(backend_)->SetFullCapture(on); }
+void Renderer::SetWindowCapture(bool on) { AsBackend(backend_)->SetWindowCapture(on); }
 void Renderer::SetPostFx(bool fxaa, bool hdr, float peak_nits, float paper_nits) {
   AsBackend(backend_)->SetPostFx(fxaa, hdr, peak_nits, paper_nits);
 }

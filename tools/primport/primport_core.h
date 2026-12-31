@@ -121,7 +121,8 @@ struct Mesh {
   uint32_t param_count = 0, param_table = 0, strip_table = 0;
 };
 struct Model {
-  explicit Model(Bytes data);
+  // |stage|: a model of a place, always in the Pacific Rim layout (they do not say so)
+  explicit Model(Bytes data, bool stage = false);
   Bytes data;
   bool pr = false;                 // Pacific Rim layout (0xB8-byte meshes)
   uint32_t bone_table = 0, bone_count = 0, texture_table = 0, texture_count = 0, group_table = 0, group_count = 0;
