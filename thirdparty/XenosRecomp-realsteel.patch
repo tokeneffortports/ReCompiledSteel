@@ -438,7 +438,7 @@ index 1c74034..dba975b 100644
  
  #endif
 diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
-index 698a418..305e49e 100644
+index 698a418..e1647e5 100644
 --- a/XenosRecomp/shader_recompiler.cpp
 +++ b/XenosRecomp/shader_recompiler.cpp
 @@ -1,4 +1,6 @@
@@ -701,7 +701,25 @@ index 698a418..305e49e 100644
      indent();
      print("r{}.", instr.dstRegister);
      printDstSwizzle(instr.dstSwizzle, false);
-@@ -1105,11 +1245,16 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -764,8 +904,16 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+             break;
+ 
+         case AluVectorOpcode::Cube:
+-            print("cube(r{}, cubeMapData)", instr.src1Register);
++        {
++            // The direction is not always in .xyz: the operand is written
++            // "direction.zzxy", so its x, y, z are components 2, 3 and 0
++            // (each component's swizzle is relative to its own position).
++            const uint32_t swizzle = instr.src1Swizzle;
++            const auto component = [&](uint32_t i) { return SWIZZLES[((swizzle >> (i * 2)) + i) & 0x3]; };
++            print("cube(float4({}r{}.{}{}{}, 0.0), cubeMapData)", instr.src1Negate ? "-" : "", instr.src1Register,
++                  component(2), component(3), component(0));
+             break;
++        }
+ 
+         case AluVectorOpcode::Max4:
+             print("max4({})", op(VECTOR_0));
+@@ -1105,11 +1253,16 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
      assert((shaderContainer->flags & 0xFFFFFF00) == 0x102A1100);
      assert(shaderContainer->constantTableOffset != NULL);
  
@@ -720,7 +738,7 @@ index 698a418..305e49e 100644
      const auto constantTableContainer = reinterpret_cast<const ConstantTableContainer*>(shaderData + shaderContainer->constantTableOffset);
      constantTableData = reinterpret_cast<const uint8_t*>(&constantTableContainer->constantTable);
  
-@@ -1171,14 +1316,17 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1171,14 +1324,17 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
  
          case RegisterSet::Sampler:
          {
@@ -740,7 +758,7 @@ index 698a418..305e49e 100644
  
              samplers.emplace(constantInfo->registerIndex, constantName);
              break;
-@@ -1187,6 +1335,24 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1187,6 +1343,24 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
          }
      }
  
@@ -765,7 +783,7 @@ index 698a418..305e49e 100644
      out += "\n#else\n\n";
  
      println("cbuffer {}ShaderConstants : register(b{}, space4)", isPixelShader ? "Pixel" : "Vertex", isPixelShader ? 1 : 0);
-@@ -1230,15 +1396,33 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1230,17 +1404,35 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
          {
              const char* constantName = reinterpret_cast<const char*>(constantTableData + constantInfo->name);
  
@@ -780,9 +798,9 @@ index 698a418..305e49e 100644
              println("\tuint {}_SamplerDescriptorIndex : packoffset(c{}.{});",
 -                constantName, 4 * std::size(TEXTURE_DIMENSIONS) + constantInfo->registerIndex / 4, SWIZZLES[constantInfo->registerIndex % 4]);
 +                constantName, 5 * std::size(TEXTURE_DIMENSIONS) + constantInfo->registerIndex / 4, SWIZZLES[constantInfo->registerIndex % 4]);
-+        }
-+    }
-+
+         }
+     }
+ 
 +    // Real Steel: declare unnamed sampler slots (see the SPIR-V branch).
 +    // packoffsets must not overlap named members, hence the map check.
 +    for (uint32_t slot = 0; slot < 20; slot++)
@@ -794,14 +812,16 @@ index 698a418..305e49e 100644
 +        {
 +            println("\tuint s{}_Texture{}DescriptorIndex : packoffset(c{}.{});",
 +                slot, TEXTURE_DIMENSIONS[j], j * 5 + slot / 4, SWIZZLES[slot % 4]);
-         }
++        }
 +
 +        println("\tuint s{}_SamplerDescriptorIndex : packoffset(c{}.{});",
 +            slot, 5 * std::size(TEXTURE_DIMENSIONS) + slot / 4, SWIZZLES[slot % 4]);
-     }
- 
++    }
++
      out += "\tDEFINE_SHARED_CONSTANTS();\n";
-@@ -1253,8 +1437,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+     out += "};\n\n";
+ 
+@@ -1253,8 +1445,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
  
          if (constantInfo->registerSet == RegisterSet::Bool)
          {
@@ -816,7 +836,7 @@ index 698a418..305e49e 100644
              boolConstants.emplace(constantInfo->registerIndex, constantName);
          }
      }
-@@ -1449,6 +1638,11 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1449,6 +1646,11 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
      #ifdef UNLEASHED_RECOMP
          if (!hasMtxProjection)
              out += "\toPos = 0.0;\n";
@@ -828,7 +848,7 @@ index 698a418..305e49e 100644
      #endif
  
          for (auto& [usage, usageIndex] : INTERPOLATORS)
-@@ -1612,7 +1806,16 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1612,7 +1814,16 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
              uint32_t sequence = 0;
              bool shouldReturn = false;
              bool shouldCloseCurlyBracket = false;
@@ -845,7 +865,7 @@ index 698a418..305e49e 100644
              switch (cfInstr.opcode)
              {
              case ControlFlowOpcode::Exec:
-@@ -1630,7 +1833,18 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1630,7 +1841,18 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                  address = cfInstr.condExec.address;
                  count = cfInstr.condExec.count;
                  sequence = cfInstr.condExec.sequence;
@@ -865,7 +885,7 @@ index 698a418..305e49e 100644
                  break;
  
              case ControlFlowOpcode::CondExecPred:
-@@ -1694,11 +1908,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1694,11 +1916,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                      }
                      else
                      {
@@ -880,7 +900,7 @@ index 698a418..305e49e 100644
                      }
  
                      if (simpleControlFlow)
-@@ -1792,6 +2004,15 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1792,6 +2012,15 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                  instructionCode += 3;
              }
  
@@ -896,7 +916,7 @@ index 698a418..305e49e 100644
              if (shouldReturn)
              {
                  if (isPixelShader)
-@@ -1832,6 +2053,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1832,6 +2061,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                      if (!hasMtxProjection)
                  #endif
                      {
