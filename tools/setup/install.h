@@ -47,8 +47,29 @@ bool ModAddonInstalled(const std::filesystem::path& user_root);
 // Where the game keeps saves and add-ons.
 std::filesystem::path DefaultUserRoot();
 
+// Whether the game itself is installed in |dest|.
+bool GameInstalled(const std::filesystem::path& dest);
+
+// Looks the installed add-ons over and repairs what it can without their
+// packages: the header file an add-on copied there by hand lacks (the game
+// does not see the add-on without it).
+struct AddonCheck {
+  struct Item {
+    uint32_t number = 0;     // REAL STEEL Add-on NN
+    std::string missing;     // a file it should have (empty: complete)
+  };
+  std::vector<Item> installed;                 // by number
+  std::vector<std::filesystem::path> packed;   // still packages: to be unpacked (Run with them as add-ons)
+  int repaired = 0;
+  bool game = false, update = false;           // installed in |dest|
+  // A checklist for the player (and to paste into a report): the game, its
+  // update and every official add-on, found or not. Plain ASCII.
+  std::string Text() const;
+};
+AddonCheck CheckAddons(const std::filesystem::path& user_root, const std::filesystem::path& dest);
+
 struct Plan {
-  std::filesystem::path game;                  // the game package (required)
+  std::filesystem::path game;                  // the game package; empty: it is installed, only add the add-ons
   std::filesystem::path update;                // the title update package (optional)
   std::vector<std::filesystem::path> addons;   // add-on packages or unpacked folders (optional)
   std::filesystem::path dest;                  // the game folder (realsteel.exe's)

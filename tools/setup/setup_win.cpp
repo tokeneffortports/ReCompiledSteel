@@ -43,7 +43,7 @@ std::string Narrow(const std::wstring& wide) {
 
 enum Id {
   kGameEdit = 101, kGameBrowse, kUpdateEdit, kUpdateBrowse, kAddonsEdit, kAddonsBrowse,
-  kScanButton, kInstallButton, kCloseButton, kProgress, kStatus, kLog, kFightersButton
+  kScanButton, kInstallButton, kCloseButton, kProgress, kStatus, kLog, kFightersButton, kAddonsButton
 };
 constexpr UINT kMsgProgress = WM_APP + 1;  // wParam = percent, lParam = std::wstring* (owned)
 constexpr UINT kMsgLog = WM_APP + 2;       // lParam = std::wstring* (owned)
@@ -52,10 +52,11 @@ constexpr UINT kMsgDone = WM_APP + 3;      // wParam = ok, lParam = std::wstring
 struct Window {
   HWND hwnd = nullptr;
   HWND game = nullptr, update = nullptr, addons = nullptr, install = nullptr, progress = nullptr,
-       status = nullptr, log = nullptr, scan = nullptr, close = nullptr, fighters = nullptr;
+       status = nullptr, log = nullptr, scan = nullptr, close = nullptr, fighters = nullptr, add = nullptr;
   HWND browse[3] = {};
   HFONT font = nullptr;
   bool busy = false;
+  bool adding = false;      // ... adds add-ons only
   bool importing = false;   // the running job imports fighters (not the game files)
   Args args;
   std::thread worker;
@@ -108,11 +109,13 @@ void AppendLog(Window& w, const std::wstring& line) {
 
 void SetBusy(Window& w, bool busy) {
   w.busy = busy;
-  for (HWND h : {w.game, w.update, w.addons, w.install, w.scan, w.fighters, w.browse[0], w.browse[1], w.browse[2]}) {
+  for (HWND h : {w.game, w.update, w.addons, w.install, w.scan, w.fighters, w.add, w.browse[0], w.browse[1], w.browse[2]}) {
     EnableWindow(h, !busy);
   }
   SetWindowTextW(w.close, busy ? L"Cancel" : L"Close");
 }
+
+void RunPlan(Window& w, const Plan& plan);
 
 void StartInstall(Window& w) {
   Plan plan;
@@ -130,11 +133,17 @@ void StartInstall(Window& w) {
                 L"ReCompiled Steel setup", MB_OK | MB_ICONINFORMATION);
     return;
   }
-  if (plan.game.empty()) {
+  const bool only_addons = plan.game.empty() && !plan.addons.empty() && GameInstalled(plan.dest);
+  if (plan.game.empty() && !only_addons) {
     MessageBoxW(w.hwnd, L"Choose the game package first (Browse... next to \"Game package\").",
                 L"ReCompiled Steel setup", MB_OK | MB_ICONINFORMATION);
     return;
   }
+  w.adding = only_addons;
+  RunPlan(w, plan);
+}
+
+void RunPlan(Window& w, const Plan& plan) {
   SetBusy(w, true);
   SetWindowTextW(w.log, L"");
   SendMessageW(w.progress, PBM_SETPOS, 0, 0);
@@ -155,6 +164,45 @@ void StartInstall(Window& w) {
         &error);
     PostMessageW(hwnd, kMsgDone, ok ? 1 : 0, reinterpret_cast<LPARAM>(new std::wstring(Wide(error))));
   });
+}
+
+// The add-ons of an installed game: looks them over, repairs them and adds
+// more from a folder. The game itself stays as it is.
+void StartAddons(Window& w) {
+  Plan plan;
+  plan.dest = w.args.dest.empty() ? ProgramDir() : w.args.dest;
+  plan.user_root = w.args.user_root;
+  const AddonCheck check = CheckAddons(plan.user_root, plan.dest);
+  // in the box too, where it can be read and copied afterwards
+  SetWindowTextW(w.log, L"");
+  std::wstring lines = Wide(check.Text());
+  for (size_t at = 0; (at = lines.find(L'\n', at)) != std::wstring::npos; at += 2) lines.replace(at, 1, L"\r\n");
+  AppendLog(w, lines);
+  if (!GameInstalled(plan.dest)) {
+    MessageBoxW(w.hwnd, (Wide(check.Text()) + L"\n\nInstall the game first. Add-ons can be added to it at any time.").c_str(),
+                L"Real Steel files", MB_OK | MB_ICONINFORMATION);
+    return;
+  }
+  plan.addons = check.packed;
+  const int answer = MessageBoxW(w.hwnd, (Wide(check.Text()) + L"\n\n(Ctrl+C copies this list.)\n\nAdd more from a folder?").c_str(), L"Real Steel files",
+                                 MB_YESNO | MB_ICONINFORMATION);
+  if (answer == IDYES) {
+    const std::wstring folder = PickPath(w.hwnd, L"The folder with the Real Steel add-on packages", true);
+    if (folder.empty()) return;
+    const std::vector<fs::path> more = AddonsIn(fs::path(folder));
+    if (more.empty()) {
+      MessageBoxW(w.hwnd,
+                  (L"No Real Steel add-ons were found in\n" + folder +
+                   L"\n\nPick the folder with the add-on packages as copied from your console (unzip them first if "
+                   L"they are in archives).").c_str(),
+                  L"ReCompiled Steel setup", MB_OK | MB_ICONINFORMATION);
+      return;
+    }
+    plan.addons.insert(plan.addons.end(), more.begin(), more.end());
+  }
+  if (plan.addons.empty()) return;
+  w.adding = true;
+  RunPlan(w, plan);
 }
 
 // Optional: the robot fighters of another Yuke's Xbox 360 game (the player's
@@ -236,7 +284,9 @@ void ScanInto(Window& w, const std::wstring& folder) {
                 found.update.empty() ? L"no title update" : L"the title update", found.addons.size(),
                 found.other_titles ? L" (packages of other games ignored)" : L"");
   SetWindowTextW(w.status, text);
-  if (found.game.empty()) {
+  if (found.game.empty() && !found.addons.empty() && GameInstalled(w.args.dest.empty() ? ProgramDir() : w.args.dest)) {
+    SetWindowTextW(w.status, (std::wstring(text) + L" The game is installed: Install adds just these.").c_str());
+  } else if (found.game.empty()) {
     MessageBoxW(w.hwnd,
                 L"No Real Steel game package in that folder.\n\nCopy your own Real Steel files (the "
                 L"game, about 200 MB, and its title update) from your Xbox 360 to this PC and pick "
@@ -267,6 +317,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (!w->busy) StartInstall(*w);
       } else if (id == kFightersButton) {
         if (!w->busy) StartImport(*w);
+      } else if (id == kAddonsButton) {
+        if (!w->busy) StartAddons(*w);
       } else if (id == kCloseButton) {
         if (!w->busy) DestroyWindow(hwnd);
       }
@@ -302,6 +354,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                               L"or newer), and none is installed.\n\nPick your add-on folder in this window and press Install; until then the "
                               L"game leaves the fighters out.",
                       L"ReCompiled Steel setup", MB_OK | MB_ICONINFORMATION);
+        } else if (wp != 0 && w->adding) {
+          SendMessageW(w->progress, PBM_SETPOS, 100, 0);
+          SetWindowTextW(w->status, L"Done. The add-ons are there the next time the game starts.");
+          MessageBoxW(hwnd, (L"The add-ons are installed.\n\n" + Wide(CheckAddons(w->args.user_root, w->args.dest.empty() ? ProgramDir() : w->args.dest).Text())).c_str(),
+                      L"ReCompiled Steel setup", MB_OK | MB_ICONINFORMATION);
         } else if (wp != 0) {
           SendMessageW(w->progress, PBM_SETPOS, 100, 0);
           SetWindowTextW(w->status, L"Done. You can close this window and start realsteel.exe.");
@@ -313,7 +370,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           MessageBoxW(hwnd, (L"Setup failed:\n\n" + *error).c_str(), L"ReCompiled Steel setup", MB_OK | MB_ICONERROR);
         }
       }
-      if (w != nullptr) w->importing = false;
+      if (w != nullptr) w->importing = w->adding = false;
       delete error;
       return 0;
     }
@@ -373,6 +430,7 @@ int RunWindow(const Args& args) {
        0, m, y, width - 2 * m, 64, 0);
   y += 72;
   w.scan = Make(w, L"BUTTON", L"Find in a folder...", BS_PUSHBUTTON | WS_TABSTOP, m, y, 160, 26, kScanButton);
+  w.add = Make(w, L"BUTTON", L"Check or add add-ons...", BS_PUSHBUTTON | WS_TABSTOP, m + 172, y, 190, 26, kAddonsButton);
   y += 40;
   const struct { const wchar_t* label; HWND* edit; HWND* browse; int edit_id, browse_id; } rows[] = {
       {L"Game package:", &w.game, &w.browse[0], kGameEdit, kGameBrowse},
@@ -434,7 +492,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
   // From a console: the options drive it, output goes there.
   const bool console_mode =
-      args.help || !args.error.empty() || args.cli || !args.game.empty() || !args.scan.empty() || !args.fighters.empty();
+      args.help || !args.error.empty() || args.cli || args.repair || (args.yes && !args.addons.empty()) || !args.game.empty() || !args.scan.empty() || !args.fighters.empty();
   if (console_mode && AttachConsole(ATTACH_PARENT_PROCESS)) {
     FILE* f = nullptr;
     freopen_s(&f, "CONOUT$", "w", stdout);
@@ -448,6 +506,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   // only importing fighters from another game (Real Steel already installed)
   if (!args.fighters.empty() && args.game.empty() && args.scan.empty()) return RunImportConsole(args);
+  // only add-ons
+  if (args.repair || (args.yes && !args.addons.empty() && args.game.empty() && args.scan.empty())) return RunRepairConsole(args);
   if (args.cli && args.game.empty() && args.scan.empty()) {
     Args asked = args;
     if (!AskOnTerminal(&asked)) return 1;

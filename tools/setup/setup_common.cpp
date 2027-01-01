@@ -28,6 +28,9 @@ std::string Usage() {
       "  --game <package>      the game package\n"
       "  --update <package>    the title update package\n"
       "  --addons <folder>     folder of add-on packages, or one package\n"
+      "                        (on its own, with the game installed: adds them)\n"
+      "  --repair-addons       check the installed add-ons and repair them, without\n"
+      "                        installing the game again; with --addons, add more\n"
       "  --dest <folder>       where the game is (default: this program's folder)\n"
       "  --user-root <folder>  where saves and add-ons go (default: the game's)\n"
       "  --import-fighters <folder>\n"
@@ -57,6 +60,7 @@ Args ParseArgs(const std::vector<std::string>& argv) {
     else if (a == "--dest") value(&args.dest);
     else if (a == "--user-root") value(&args.user_root);
     else if (a == "--import-fighters") value(&args.fighters);
+    else if (a == "--repair-addons") args.repair = true;
     else if (a == "--cli") args.cli = true;
     else if (a == "--yes" || a == "-y") args.yes = true;
     else if (a == "--help" || a == "-h" || a == "/?") args.help = true;
@@ -108,7 +112,7 @@ bool PlanFromArgs(const Args& args, Plan* plan, std::string* error) {
   }
   plan->dest = args.dest.empty() ? ProgramDir() : args.dest;
   plan->user_root = args.user_root;
-  if (plan->game.empty()) {
+  if (plan->game.empty() && !(GameInstalled(plan->dest) && !plan->addons.empty())) {
     if (error) *error = "No game package: give --game <package> or --scan <folder>";
     return false;
   }
@@ -116,8 +120,12 @@ bool PlanFromArgs(const Args& args, Plan* plan, std::string* error) {
 }
 
 int RunConsole(const Plan& plan) {
-  std::printf("Game:         %s\n", plan.game.string().c_str());
-  std::printf("Title update: %s\n", plan.update.empty() ? "(none)" : plan.update.string().c_str());
+  if (plan.game.empty()) {
+    std::printf("Game:         already installed\n");
+  } else {
+    std::printf("Game:         %s\n", plan.game.string().c_str());
+    std::printf("Title update: %s\n", plan.update.empty() ? "(none)" : plan.update.string().c_str());
+  }
   std::printf("Add-ons:      %zu package(s)\n", plan.addons.size());
   std::printf("Game folder:  %s\n", plan.dest.string().c_str());
   std::printf("Saves/add-ons: %s\n",
@@ -141,6 +149,28 @@ int RunConsole(const Plan& plan) {
     return 1;
   }
   return 0;
+}
+
+int RunRepairConsole(const Args& args) {
+  Plan plan;
+  plan.dest = args.dest.empty() ? ProgramDir() : args.dest;
+  plan.user_root = args.user_root;
+  const AddonCheck check = CheckAddons(plan.user_root, plan.dest);
+  std::printf("%s\n", check.Text().c_str());
+  if (!GameInstalled(plan.dest)) {
+    std::printf("\nInstall Real Steel first: its files are not in %s\n", plan.dest.string().c_str());
+    return 1;
+  }
+  plan.addons = check.packed;
+  if (!args.addons.empty()) {
+    const std::vector<fs::path> more = AddonsIn(args.addons);
+    if (more.empty()) std::printf("No Real Steel add-ons under %s\n", args.addons.string().c_str());
+    plan.addons.insert(plan.addons.end(), more.begin(), more.end());
+  }
+  if (plan.addons.empty()) return args.addons.empty() ? 0 : 1;
+  const int code = RunConsole(plan);
+  if (code == 0) std::printf("%s\n", CheckAddons(plan.user_root, plan.dest).Text().c_str());
+  return code;
 }
 
 int RunImportConsole(const Args& args) {
@@ -205,6 +235,14 @@ bool AskOnTerminal(Args* args) {
       "This copies your own Real Steel files from your Xbox 360 into the game\n"
       "folder: the game, its title update (required) and any add-ons.\n"
       "Paths can be typed or pasted; leave a line empty to skip.\n\n");
+  if (args->game.empty() && args->scan.empty() && GameInstalled(args->dest.empty() ? ProgramDir() : args->dest)) {
+    std::printf("%s\n\n", CheckAddons(args->user_root, args->dest.empty() ? ProgramDir() : args->dest).Text().c_str());
+    const std::string dlc = Ask("Folder with add-ons to add (empty to install the game again): ");
+    if (!dlc.empty()) {
+      args->addons = dlc;
+      return true;
+    }
+  }
   if (args->game.empty() && args->scan.empty()) {
     const std::string folder = Ask("Folder to search for all of them (empty to name the files one by one): ");
     if (!folder.empty()) {

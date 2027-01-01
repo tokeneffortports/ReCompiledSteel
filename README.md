@@ -47,6 +47,12 @@
 Saves are in `Documents\realsteel`. Every launch backs them up to `backups\`
 next to them (the newest five are kept).
 
+**Adding or checking add-ons later.** You don't have to install again: open
+RealSteelSetup.exe and press **Check or add add-ons...** (on Linux, run
+realsteel-setup). It shows a checklist of the game, its update and every add-on,
+found or missing, repairs add-ons the game can't see, and adds more from a
+folder. If something is missing in the game, copy that list into your report.
+
 ### Linux and Steam Deck
 
 Download **ReCompiledSteel-linux-x64-….tar.gz** and extract it. On a Steam

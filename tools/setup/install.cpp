@@ -288,6 +288,86 @@ bool ModAddonInstalled(const fs::path& user_root) {
   return false;
 }
 
+bool GameInstalled(const fs::path& dest) {
+  std::error_code ec;
+  return fs::is_regular_file(dest / "game" / "default.xex", ec) && fs::is_regular_file(dest / "game" / "default.xexp", ec);
+}
+
+AddonCheck CheckAddons(const fs::path& user_root, const fs::path& dest) {
+  AddonCheck check;
+  std::error_code ec;
+  check.game = fs::is_regular_file(dest / "game" / "default.xex", ec);
+  check.update = fs::is_regular_file(dest / "game" / "default.xexp", ec) && fs::is_directory(dest / "tu" / "pac", ec);
+  const fs::path base = (user_root.empty() ? DefaultUserRoot() : user_root) / "0000000000000000" / Hex8(kTitleId);
+  for (fs::directory_iterator it(base / Hex8(kTypeAddon), ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code ignored;
+    if (!it->is_directory(ignored)) {
+      const stfs::Identity id = stfs::Identify(it->path());
+      if (IsTitle(id) && id.content_type == kTypeAddon) check.packed.push_back(it->path());
+      continue;
+    }
+    if (!IsUnpackedAddon(it->path())) continue;
+    AddonCheck::Item item{AddonNumber(it->path()), MissingFile(it->path())};
+    const std::string name = it->path().filename().string();
+    const fs::path header = base / "Headers" / Hex8(kTypeAddon) / (name + ".header");
+    const uintmax_t size = fs::file_size(header, ignored);
+    if (name.size() <= 42 && (ignored || size < 0x148)) {
+      stfs::Identity id;
+      id.content_type = kTypeAddon;
+      id.title_id = kTitleId;
+      char display[48];
+      std::snprintf(display, sizeof(display), "REAL STEEL Add-on %02u", unsigned(item.number));
+      id.display_name = display;
+      fs::create_directories(header.parent_path(), ignored);
+      std::string error;
+      if (WriteHeader(header, id, name, &error)) ++check.repaired;
+    }
+    check.installed.push_back(item);
+  }
+  std::sort(check.installed.begin(), check.installed.end(),
+            [](const AddonCheck::Item& a, const AddonCheck::Item& b) { return a.number < b.number; });
+  // packages of add-ons that are there unpacked as well need nothing
+  check.packed.erase(std::remove_if(check.packed.begin(), check.packed.end(),
+                                    [&](const fs::path& p) {
+                                      const uint32_t n = AddonNumber(p);
+                                      return std::any_of(check.installed.begin(), check.installed.end(),
+                                                         [&](const AddonCheck::Item& i) { return i.number == n && i.missing.empty(); });
+                                    }),
+                     check.packed.end());
+  return check;
+}
+
+std::string AddonCheck::Text() const {
+  // the official add-ons there are, by the number in their name
+  static constexpr uint32_t kOfficial[] = {1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26};
+  const auto mark = [](bool there) { return there ? "[x] " : "[ ] "; };
+  std::string text = mark(game) + std::string("Real Steel") + (game ? "" : ": not installed") + "\n" + mark(update) +
+                     "Title update" + (update ? "" : ": not installed (required)") + "\n";
+  size_t found = 0;
+  std::string list;
+  for (const uint32_t number : kOfficial) {
+    const Item* item = nullptr;
+    for (const Item& i : installed)
+      if (i.number == number && (item == nullptr || i.missing.empty())) item = &i;
+    const bool complete = item != nullptr && item->missing.empty();
+    found += complete;
+    char name[16];
+    std::snprintf(name, sizeof(name), "Add-on %02u", unsigned(number));
+    list += (item != nullptr && !complete ? "[!] " : mark(complete)) + std::string(name);
+    if (item != nullptr && !complete) list += ": incomplete, add it again (" + item->missing + " is missing)";
+    else if (number == 1) list += " (unlocks the full Designer)";
+    list += "\n";
+  }
+  text += "\nAdd-ons, " + std::to_string(found) + " of " + std::to_string(std::size(kOfficial)) + " (optional):\n" + list;
+  bool later = false;
+  for (const Item& i : installed) later = later || (i.number >= 19 && i.missing.empty());
+  if (!later) text += "\nMods and imported fighters need Add-on 19 or newer.\n";
+  if (repaired > 0) text += "\nRepaired: " + std::to_string(repaired) + " add-on(s) the game could not see.\n";
+  if (!packed.empty()) text += "\nStill packed, not seen by the game yet: " + std::to_string(packed.size()) + "\n";
+  text.pop_back();
+  return text;
+}
+
 fs::path DefaultUserRoot() {
 #ifdef _WIN32
   PWSTR documents = nullptr;
@@ -327,12 +407,16 @@ std::string Describe(const fs::path& package) {
 
 bool Run(const Plan& plan, const Log& log, const Progress& progress, std::string* error) {
   std::error_code ec;
-  if (plan.game.empty()) return Fail(error, "No game package chosen.");
+  // Only add-ons, for a game that is installed already.
+  const bool addons_only = plan.game.empty() && !plan.addons.empty() && GameInstalled(plan.dest);
+  if (plan.game.empty() && !addons_only) return Fail(error, "No game package chosen.");
   if (plan.dest.empty()) return Fail(error, "No destination folder.");
   const fs::path user_root = plan.user_root.empty() ? DefaultUserRoot() : plan.user_root;
 
   // Open everything first so a bad file stops the run before anything is written.
   stfs::Package game;
+  stfs::Package update;
+  if (!addons_only) {
   if (!game.Open(plan.game, error)) return false;
   if (game.identity().title_id != kTitleId) {
     return Fail(error, plan.game.filename().string() + " is " + game.identity().display_name +
@@ -342,7 +426,6 @@ bool Run(const Plan& plan, const Log& log, const Progress& progress, std::string
     return Fail(error, plan.game.filename().string() + " is not the game itself (no default.xex inside): " +
                            Describe(plan.game));
   }
-  stfs::Package update;
   // The title update is required: the recompiled code is the updated game's,
   // and the original default.xex alone does not start (2026-10-13).
   if (plan.update.empty()) {
@@ -356,6 +439,7 @@ bool Run(const Plan& plan, const Log& log, const Progress& progress, std::string
                              Describe(plan.update));
     }
   }
+  }
   struct Addon {
     fs::path file;
     stfs::Identity id;
@@ -364,7 +448,18 @@ bool Run(const Plan& plan, const Log& log, const Progress& progress, std::string
     uint64_t bytes = 0;
   };
   std::vector<Addon> addons;
+  // Adding to an installed game: what is there and complete stays as it is.
+  std::vector<uint32_t> complete;
+  if (addons_only) {
+    for (const AddonCheck::Item& i : CheckAddons(plan.user_root, plan.dest).installed)
+      if (i.number != 0 && i.missing.empty()) complete.push_back(i.number);
+  }
+  size_t skipped = 0;
   for (const fs::path& file : plan.addons) {
+    if (!complete.empty() && std::find(complete.begin(), complete.end(), AddonNumber(file)) != complete.end()) {
+      ++skipped;
+      continue;
+    }
     if (fs::is_directory(file, ec)) {
       const std::string missing = MissingFile(file);
       if (!missing.empty()) {
@@ -392,7 +487,14 @@ bool Run(const Plan& plan, const Log& log, const Progress& progress, std::string
     addons.push_back(std::move(addon));
   }
 
-  uint64_t total = game.total_bytes() + (plan.update.empty() ? 0 : update.total_bytes());
+  if (skipped > 0) log(std::to_string(skipped) + " add-on(s) already installed and complete");
+  if (addons_only && addons.empty()) {
+    if (skipped == 0) return Fail(error, "None of these add-ons can be used.");
+    if (progress) progress(1.0, "Done");
+    return true;
+  }
+
+  uint64_t total = addons_only ? 0 : game.total_bytes() + update.total_bytes();
   for (const Addon& addon : addons) total += addon.bytes;
   uint64_t done_before = 0;
   auto report = [&](const std::string& what) {
@@ -401,6 +503,7 @@ bool Run(const Plan& plan, const Log& log, const Progress& progress, std::string
     };
   };
 
+  if (!addons_only) {
   // The game.
   const fs::path game_dir = plan.dest / "game";
   log("Game: " + game.identity().display_name + " -> " + game_dir.string());
@@ -417,6 +520,7 @@ bool Run(const Plan& plan, const Log& log, const Progress& progress, std::string
     fs::copy_file(tu_dir / "default.xexp", game_dir / "default.xexp",
                   fs::copy_options::overwrite_existing, ec);
     if (ec) return Fail(error, "cannot copy default.xexp into " + game_dir.string());
+  }
   }
 
   // Add-ons go where the game keeps saves, laid out the way its content
@@ -436,6 +540,12 @@ bool Run(const Plan& plan, const Log& log, const Progress& progress, std::string
       std::string file_name = addon.file.filename().string();
       for (const auto& [number, name] : installed) {
         if (number != 0 && number == addon.number) file_name = name;
+      }
+      // the package itself lies where its folder goes (copied there by hand)
+      if (fs::is_regular_file(base / Hex8(kTypeAddon) / file_name, ec)) {
+        char name[32];
+        std::snprintf(name, sizeof(name), "REAL_STEEL_ADDON_%02u", unsigned(addon.number));
+        file_name = name;
       }
       const fs::path target = base / Hex8(kTypeAddon) / file_name;
       log("Add-on: " + addon.id.display_name + " -> " + target.string());

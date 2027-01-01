@@ -2333,7 +2333,56 @@ std::vector<fs::path> ModPlaces(const rex::PathConfig& paths) {
   return {dir.empty() ? exe_dir() / "mods" : fs::path(dir), fs::path(paths.user_data_root) / "imported"};
 }
 
+// The runtime only sees an add-on that has its small header file beside the
+// folder. Setup writes them; add-ons copied here by hand (from an emulator's
+// content folder, say) may have none, and then the game goes on as if they
+// were not installed. Writes the missing ones and logs which add-ons there are.
+void CompleteAddons(const fs::path& root) {
+  try {
+    const fs::path base = root / "0000000000000000" / kTitle;
+    std::vector<int> numbers;
+    std::error_code ec;
+    for (fs::directory_iterator it(base / "00000002", ec), end; !ec && it != end; it.increment(ec)) {
+      const std::string folder = Utf8(it->path().filename());
+      if (folder == kPackageName || folder.size() > 42) continue;
+      std::ifstream in(it->path() / "info" / "catalog.dlc", std::ios::binary);
+      char head[24] = {};
+      if (!in.read(head, sizeof(head)) || std::string(head, 4) != "DLCC") continue;
+      const int number = uint8_t(head[8]);
+      numbers.push_back(number);
+      const fs::path file = base / "Headers" / "00000002" / (folder + ".header");
+      std::error_code missing;
+      const uintmax_t size = fs::file_size(file, missing);
+      if (!missing && size >= 0x148) continue;
+      char name[48];
+      std::snprintf(name, sizeof(name), "REAL STEEL Add-on %02d", number);
+      Bytes header;
+      app_be32(header, 1);
+      app_be32(header, 2);
+      for (size_t i = 0; i < 128; ++i) {   // the name, UTF-16
+        header.push_back(0);
+        header.push_back(i < std::strlen(name) ? uint8_t(name[i]) : 0);
+      }
+      app(header, folder);
+      header.resize(0x140, 0);
+      app_be32(header, uint32_t(std::stoul(kTitle, nullptr, 16)));
+      app_be32(header, 0);
+      app_be32(header, 0xFFFFFFFFu);   // licence mask
+      fs::create_directories(file.parent_path());
+      write_file(file, header);
+      REXLOG_INFO("[mods] add-on {:02d} had no header file: written", number);
+    }
+    std::sort(numbers.begin(), numbers.end());
+    std::string list;
+    for (const int n : numbers) list += (list.empty() ? "" : ", ") + std::to_string(n);
+    REXLOG_INFO("[mods] official add-ons installed: {}", list.empty() ? std::string("none") : list);
+  } catch (const std::exception& e) {
+    REXLOG_WARN("[mods] add-on check: {}", e.what());
+  }
+}
+
 void Install(rex::PathConfig& paths) {
+  CompleteAddons(paths.user_data_root);
   // Our menu wording, whichever text table the game ends up reading (an
   // installed add-on can replace the title update's, with or without mods).
   for (const auto& [id, name] : menu_names()) realsteel::ui_text::Set(id, name);

@@ -16,6 +16,7 @@ struct Args {
   std::filesystem::path scan;     // --scan <folder>: find all three in it
   std::filesystem::path dest;     // --dest <folder> (default: the program's folder)
   std::filesystem::path user_root;  // --user-root <folder> (default: the game's)
+  bool repair = false;            // --repair-addons: look the installed add-ons over (and add those of --addons)
   std::filesystem::path fighters; // --import-fighters <folder>: another Yuke's game to import fighters from
   bool cli = false;               // --cli: questions on the terminal, no dialogs
   bool help = false;
@@ -38,6 +39,10 @@ int RunConsole(const Plan& plan);
 // Imports the fighters of another Yuke's game (--import-fighters) into the
 // player's data, from an installed Real Steel; output on stdout.
 int RunImportConsole(const Args& args);
+
+// Looks the installed add-ons over, repairs them and adds those of --addons
+// (--repair-addons); output on stdout.
+int RunRepairConsole(const Args& args);
 
 // Terminal questions (--cli, or no dialog tool): fills what the arguments
 // left empty. Returns false when the user gave up.

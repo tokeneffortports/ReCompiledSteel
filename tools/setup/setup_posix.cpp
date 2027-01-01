@@ -80,8 +80,41 @@ std::string PickFile(Tool tool, const std::string& title, bool folder, const std
   return ok ? picked : std::string();
 }
 
+// The game is installed: check the add-ons and add more, or go on and install
+// everything again (-1).
+int AddonsWithDialogs(Tool tool, const Args& args) {
+  const std::string title = "ReCompiled Steel setup";
+  Plan plan;
+  plan.dest = args.dest.empty() ? ProgramDir() : args.dest;
+  plan.user_root = args.user_root;
+  if (!GameInstalled(plan.dest)) return -1;
+  const AddonCheck check = CheckAddons(plan.user_root, plan.dest);
+  plan.addons = check.packed;
+  if (Question(tool, check.Text() + "\n\nAdd more from a folder?")) {
+    const char* home = std::getenv("HOME");
+    const std::string folder = PickFile(tool, "Folder with the add-on packages", true, home ? home : ".");
+    if (folder.empty()) return 1;
+    const std::vector<fs::path> more = AddonsIn(folder);
+    if (more.empty()) {
+      Message(tool, title, "No Real Steel add-ons were found in\n" + folder, true);
+      return 1;
+    }
+    plan.addons.insert(plan.addons.end(), more.begin(), more.end());
+  } else if (plan.addons.empty()) {
+    return Question(tool, "Install the game files again?") ? -1 : 0;
+  }
+  std::string error;
+  if (!Run(plan, [](const std::string& line) { std::printf("%s\n", line.c_str()); }, nullptr, &error)) {
+    Message(tool, title, "The add-ons were not added:\n" + error, true);
+    return 1;
+  }
+  Message(tool, title, "Done.\n\n" + CheckAddons(plan.user_root, plan.dest).Text());
+  return 0;
+}
+
 int RunWithDialogs(Tool tool, Args args) {
   const std::string title = "ReCompiled Steel setup";
+  if (const int code = AddonsWithDialogs(tool, args); code >= 0) return code;
   Message(tool, title,
           "This copies your own Real Steel files from your Xbox 360 into the game folder:\n"
           "the game, its title update (required) and any add-ons.\n\n"
@@ -100,7 +133,7 @@ int RunWithDialogs(Tool tool, Args args) {
     if (!Question(tool, error + "\n\nPick another folder?")) return 1;
     args.scan.clear();
   }
-  if (plan.update.empty() &&
+  if (!plan.game.empty() && plan.update.empty() &&
       Question(tool, "No title update found there. It is required - pick the title update package?")) {
     const std::string tu = PickFile(tool, "The title update package", false, home);
     if (!tu.empty()) plan.update = tu;
@@ -110,7 +143,7 @@ int RunWithDialogs(Tool tool, Args args) {
     const std::string dlc = PickFile(tool, "Folder with the add-on packages", true, home);
     if (!dlc.empty()) plan.addons = AddonsIn(dlc);
   }
-  std::string summary = "Game: " + Describe(plan.game) + "\nTitle update: " +
+  std::string summary = (plan.game.empty() ? std::string("Game: already installed") : "Game: " + Describe(plan.game)) + "\nTitle update: " +
                         (plan.update.empty() ? "none" : Describe(plan.update)) + "\nAdd-ons: " +
                         std::to_string(plan.addons.size()) + " package(s)\n\nInstall into " +
                         plan.dest.string() + " ?";
@@ -157,6 +190,8 @@ int main(int argc, char** argv) {
   }
   // only importing fighters from another game (Real Steel already installed)
   if (!args.fighters.empty() && args.game.empty() && args.scan.empty()) return RunImportConsole(args);
+  // only add-ons
+  if (args.repair || (!args.addons.empty() && args.game.empty() && args.scan.empty())) return RunRepairConsole(args);
   const bool interactive = args.game.empty() && args.scan.empty();
   if (!args.cli && interactive) {
     const Tool tool = FindTool();
