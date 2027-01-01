@@ -170,7 +170,7 @@ bool ShaderLibrary::BuildFromTemplate(const std::vector<uint8_t>& bytes,
     f.offset = uint32_t(lf.offset());
     f.stride = lf.mini() ? last_stride : lf.stride();
     f.format = lf.format();
-    f.flags = (lf.mini() ? 1u : 0u) | lf.flags();
+    f.flags = (lf.mini() ? 1u : 0u) | lf.flags() | (lf.reads_w() ? 0x10u : 0u);
     if (!full_pushed) {
       // The block's full fetch may be a constant-only one (element absent in
       // the declaration) that produces no row: the first data fetch after it

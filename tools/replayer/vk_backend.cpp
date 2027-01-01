@@ -1073,7 +1073,8 @@ Backend::RtEntry* Backend::GetRt(uint64_t key, uint32_t need_w, uint32_t need_h)
                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                   &entry.color, &entry.color_mem) ||
       !AllocImage(device_, phys_, SW(w), SH(h), VK_FORMAT_D32_SFLOAT,
-                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT,  // copy_depth_to
                   &entry.depth, &entry.depth_mem)) {
     return nullptr;
   }
@@ -2128,12 +2129,15 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full) {
 
   VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
   barrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
-  barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+  barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
   barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
   barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   barrier.image = image;
-  barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, tex.layers};
+  // Every mip level, not just the first: the blits below write the others in
+  // TRANSFER_DST. Up to 0.8.2 those levels were never transitioned. NVIDIA and
+  // Adreno forgive that; it is the likely cause of the noise on AMD (issue 13).
+  barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_levels, 0, tex.layers};
   VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
   dep.imageMemoryBarrierCount = 1;
   dep.pImageMemoryBarriers = &barrier;
@@ -2312,6 +2316,17 @@ VkPipeline Backend::GetPipeline(const PipelineKey& key, const ShaderInfo* vs,
     // BlendIndices as unsigned integer u8x4, matching the uint4 input.
     const uint32_t attr_offset_dwords = f.offset;
     VkFormat format = FormatFor(f.format, f.flags, &dwords);
+    // The shaders take normals, tangents and binormals as raw bits (uint4,
+    // tfetchR11G11B10): name 32-bit floats by their integer twins, so that the
+    // attribute's type matches the input's. Not where the shader reads a W the
+    // format does not have: that is 1.0 for a float format, integer 1 here.
+    if ((f.usage == 3 || f.usage == 6 || f.usage == 7) &&
+        ((f.flags & 0x10u) == 0 || format == VK_FORMAT_R32G32B32A32_SFLOAT)) {
+      if (format == VK_FORMAT_R32_SFLOAT) format = VK_FORMAT_R32_UINT;
+      if (format == VK_FORMAT_R32G32_SFLOAT) format = VK_FORMAT_R32G32_UINT;
+      if (format == VK_FORMAT_R32G32B32_SFLOAT) format = VK_FORMAT_R32G32B32_UINT;
+      if (format == VK_FORMAT_R32G32B32A32_SFLOAT) format = VK_FORMAT_R32G32B32A32_UINT;
+    }
     if (location < 0 || format == VK_FORMAT_UNDEFINED) {
       std::printf("[vk] unmapped vertex element usage=%u idx=%u fmt=%u\n",
                   f.usage, f.usageIndex, f.format);
@@ -3019,6 +3034,57 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     vkCmdClearAttachments(cmd_, count, clears, 1, &rect);
   };
 
+  // New images hold garbage until written. Passes only clear / load their
+  // render area (which grows over time), a multisample set created for a
+  // surface in use is loaded straight away, and a depth copy can come before
+  // the first draw: all of a new image is cleared once.
+  auto clear_whole = [&](RtEntry* rt, VkImageView color_view, VkImageView depth_view) {
+    VkRenderingAttachmentInfo c{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    c.imageView = color_view;
+    c.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    c.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    c.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingAttachmentInfo d = c;
+    d.imageView = depth_view;
+    d.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    d.clearValue.depthStencil = {1.0f, 0};
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, {SW(rt->width), SH(rt->height)}};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &c;
+    ri.pDepthAttachment = &d;
+    vkCmdBeginRendering(cmd_, &ri);
+    vkCmdEndRendering(cmd_);
+  };
+  auto prepare_new = [&](RtEntry* rt) {  // outside a pass
+    if (rt->depth_ready) return;
+    VkImageMemoryBarrier2 b[2] = {};
+    b[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    b[0].dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    b[0].dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
+    b[0].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b[0].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    b[0].image = rt->color;
+    b[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    b[1] = b[0];
+    b[1].dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    b[1].dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    b[1].newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    b[1].image = rt->depth;
+    b[1].subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 2;
+    dep.pImageMemoryBarriers = b;
+    vkCmdPipelineBarrier2(cmd_, &dep);
+    rt->layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    rt->depth_ready = true;
+    clear_whole(rt, rt->color_view, rt->depth_view);
+  };
+
   auto begin_pass = [&]() {
     // EDRAM aliasing approximation: every full-frame-viewport pass renders
     // to the same physical region on hardware (scene, then UI on top of it)
@@ -3028,6 +3094,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     const bool full_frame = vp_w >= 1200 && vp_h >= 600 && vp_h <= kHeight;
     cur_rt = GetRt(full_frame ? 0 : cur_key, vp_x + vp_w, vp_y + vp_h);
     if (cur_rt == nullptr) return;
+    prepare_new(cur_rt);
     // Color to attachment layout.
     if (cur_rt->layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
       VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -3046,21 +3113,6 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       vkCmdPipelineBarrier2(cmd_, &dep);
       cur_rt->layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     }
-    if (!cur_rt->depth_ready) {
-      VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-      barrier.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
-      barrier.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-      barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-      barrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-      barrier.image = cur_rt->depth;
-      barrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-      VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-      dep.imageMemoryBarrierCount = 1;
-      dep.pImageMemoryBarriers = &barrier;
-      vkCmdPipelineBarrier2(cmd_, &dep);
-      cur_rt->depth_ready = true;
-    }
-
     // Multisampling (v14): the pass renders into the MS images and resolves
     // into the single-sample ones at its end.
     if (cur_rt->frame_samples_frame == frame_counter_) {
@@ -3069,7 +3121,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       cur_rt->frame_samples_frame = frame_counter_;
       cur_rt->frame_samples = pass_samples;
     }
-    bool use_ms = false;
+    bool use_ms = false, new_ms = false;
     if (pass_samples > 1) {
       if (EnsureMultisample(cur_rt, pass_samples)) {
         use_ms = true;
@@ -3100,6 +3152,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
         dep.imageMemoryBarrierCount = 2;
         dep.pImageMemoryBarriers = b;
         vkCmdPipelineBarrier2(cmd_, &dep);
+        new_ms = !cur_rt->ms_ready;
         cur_rt->ms_ready = true;
       } else {
         static bool warned = false;
@@ -3112,6 +3165,25 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       }
     }
     active_samples = pass_samples;
+
+    if (new_ms) clear_whole(cur_rt, cur_rt->ms_color_view, cur_rt->ms_depth_view);
+    // A pass reads and adds to what the one before it wrote, also when the
+    // layouts stay the same.
+    {
+      VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+      mb.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+      mb.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+      mb.dstStageMask = mb.srcStageMask;
+      mb.dstAccessMask = mb.srcAccessMask | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+      VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+      dep.memoryBarrierCount = 1;
+      dep.pMemoryBarriers = &mb;
+      vkCmdPipelineBarrier2(cmd_, &dep);
+    }
 
     VkRenderingAttachmentInfo color_att{
         VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -3256,6 +3328,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     if (rt == nullptr || rt->depth == VK_NULL_HANDLE) return;
     end_pass();
     pass_resumable = true;
+    prepare_new(rt);  // nothing may have been drawn into it yet
     w = std::min(w, rt->width);
     h = std::min(h, rt->height);
     if (depth_direct_ == 0) {
@@ -3460,6 +3533,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     if (last_draw_rt->width < kWidth || last_draw_rt->height < kHeight) {
       last_draw_rt = final_rt;  // a small scratch surface cannot be the frame
     }
+    prepare_new(last_draw_rt);  // the very first frame copies before it draws
     VkImageMemoryBarrier2 barriers[2] = {};
     barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
     barriers[0].srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -4306,7 +4380,9 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
         // Transition src RT -> TRANSFER_SRC, dst -> TRANSFER_DST.
         VkImageMemoryBarrier2 barriers[2] = {};
         barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-        barriers[0].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        // (COPY: two resolves in a row, nothing drawn in between.)
+        barriers[0].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                   VK_PIPELINE_STAGE_2_COPY_BIT;
         barriers[0].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
         barriers[0].dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
         barriers[0].dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
@@ -4621,6 +4697,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     draw_list_once_ = false;
   }
 
+  prepare_new(last_draw_rt);
   if (fx_.on)
     RunFx(last_draw_rt->width < kWidth || last_draw_rt->height < kHeight ? final_rt : last_draw_rt);
 
@@ -4629,7 +4706,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
     barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
     barrier.oldLayout = last_draw_rt->layout;
     barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;

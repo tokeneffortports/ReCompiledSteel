@@ -181,8 +181,8 @@ on, you can change that:
 **This is untested in the real world.** We have only played matches through it
 with copies of the game on our own machines, never between two homes over the
 internet and never with a crowd. Expect problems, and please tell us what
-works and what doesn't. Use the file from this page rather than the one in the
-0.8.2 download: it copes better with bad traffic.
+works and what doesn't. Use the file from this page or from 0.8.3 or newer:
+the one in older downloads copes worse with bad traffic.
 
 ### Fair fights between any two robots
 

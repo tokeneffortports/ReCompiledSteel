@@ -29,7 +29,7 @@ struct ShaderVertexFetch {
   uint32_t stride;      // dwords
   uint32_t format;      // Xenos vertex format (xenos VertexFormat enum)
   uint32_t flags;       // bit0 mini-fetch, bit1 signed, bit2 integer,
-                        // bit3 formatCompAll
+                        // bit3 formatCompAll, bit4 a lane reads W (live rows)
 };
 
 extern ShaderCacheEntry g_shaderCacheEntries[];

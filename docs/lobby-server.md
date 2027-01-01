@@ -20,8 +20,8 @@ the game's own MULTIPLAYER menu:
 The server never carries the fight itself. Matches are peer to peer, so a tiny
 machine can serve a lot of players. It is one Python file with no
 dependencies: [`tools/lobby/realsteel_lobby.py`](https://github.com/tokeneffortports/ReCompiledSteel/blob/main/tools/lobby/realsteel_lobby.py).
-Release downloads contain it too, but take the one from the repository: it
-copes better with bad traffic than the copies in 0.8.2 and older.
+Release downloads contain it too. Take it from the repository or from 0.8.3 or
+newer: the copies in 0.8.2 and older cope worse with bad traffic.
 
 ---
 

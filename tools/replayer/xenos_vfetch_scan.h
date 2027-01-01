@@ -54,6 +54,12 @@ struct ScannedFetch {
     }
     return false;
   }
+  bool reads_w() const {
+    for (uint32_t i = 0; i < 4; ++i) {
+      if (((swizzle() >> (3 * i)) & 7) == 3) return true;
+    }
+    return false;
+  }
   uint32_t match_key() const { return (dst() << 4) | keep_mask(); }
 };
 
