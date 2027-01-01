@@ -16,6 +16,13 @@
 
 <img src="docs/images/hero.jpg" alt="A fight against Metro in the Underworld, rendered at 2560x1440" width="100%">
 
+> [!IMPORTANT]
+> **Wanted: someone to host a lobby server.** Online play needs a small server
+> where players find each other, and there is no public one yet. It is one
+> Python file and runs on a cheap VPS or a Raspberry Pi. It has never been
+> tried over the real internet, so you would be the first.
+> [How to help](#host-a-lobby-server)
+
 ## What you need
 
 - **Windows** 10 or 11 (64-bit) with a Vulkan 1.3 graphics card, **or** 64-bit
@@ -153,6 +160,30 @@ the same add-ons and mods; the panel next to the menu says what is missing.
 
 <img src="docs/images/multiplayer.jpg" alt="The MULTIPLAYER menu with its connection panel" width="70%">
 
+#### Host a lobby server
+
+There is no public lobby server yet, so right now players have to run their
+own or type in each other's addresses. If you have a machine that is always
+on, you can change that:
+
+- **What it is:** one Python file,
+  [realsteel_lobby.py](tools/lobby/realsteel_lobby.py), with nothing else to
+  install. It lists open matches, introduces players to each other and keeps
+  the leaderboards. Fights go directly between the two players, so it needs
+  very little power or bandwidth.
+- **What you need:** Python 3.8 or newer and one open UDP port (28800).
+- **How:** follow [the guide](docs/lobby-server.md). It covers Linux, Docker,
+  Windows and a machine at home.
+- **Then:** [open an issue](https://github.com/tokeneffortports/ReCompiledSteel/issues)
+  with your server's address so other players can find it. The address will be
+  public, so a VPS is a better choice than your home connection.
+
+**This is untested in the real world.** We have only played matches through it
+with copies of the game on our own machines, never between two homes over the
+internet and never with a crowd. Expect problems, and please tell us what
+works and what doesn't. Use the file from this page rather than the one in the
+0.8.2 download: it copes better with bad traffic.
+
 ### Fair fights between any two robots
 
 In local multiplayer, **Y** on the robot select (or **Equalise robots** in the
@@ -289,9 +320,9 @@ for your PC, Steam Deck or handheld, this is for you.
 
 ## Known issues
 
-- Online play across the internet relies on the lobby server's hole punching,
-  which has been tested on few networks. A host may have to forward the UDP
-  port the panel shows.
+- Online play has not been tested across the real internet yet, only between
+  copies of the game on our own machines. It relies on the lobby server's hole
+  punching, and a host may have to forward the UDP port the panel shows.
 - On Android, the Retroid Pocket Nova is the main test device; a few phones
   have been tried too.
 

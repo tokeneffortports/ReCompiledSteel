@@ -29,7 +29,20 @@ REGISTER, UNREGISTER, LIST, LISTING, INTRO, STATS, READ, ROWS, HELLO = 1, 2, 3, 
 EXPIRY = 15.0             # seconds without a REGISTER before a match is dropped
 MAX_PER_PACKET = 40
 MAX_MATCHES = 2000
+MAX_MATCHES_PER_ADDRESS = 8   # several players behind one router
+MAX_LISTED = 200              # the newest ones
+MAX_ROWS = 100                # leaderboard rows per answer, so that it fits one packet
+MAX_PLAYERS = 20000           # per leaderboard
+MAX_NAMES = 40000
+MAX_RESULT = 100000           # no single match is worth more, in any column
+MAX_TOTAL = 2 ** 31 - 1
 MAX_REQUESTS_PER_SECOND = 10  # per address, LIST + READ + STATS + HELLO
+MAX_REGISTERS_PER_SECOND = 20 # per address
+# UDP senders can be faked, so a stranger could have the answers go to somebody
+# else. What one address gets, and what the server sends in all, is limited.
+BYTES_PER_ADDRESS = 32 * 1024     # a second, with INTROs
+BYTES_IN_ALL = 1024 * 1024        # a second
+INTRO_EVERY = 1.0                 # seconds, per host and joiner
 SAME_RESULT_WINDOW = 15 * 60  # both games of a ranked match report it; count it once
 
 # The game's leaderboard schema (from its XLAST):
@@ -51,6 +64,10 @@ class Lobby:
         self.matches = {}    # (ip, port) -> dict
         self.lock = threading.Lock()
         self.request_times = {}
+        self.sent = {}       # ip -> bytes in this second
+        self.sent_second = 0
+        self.sent_in_all = 0
+        self.intros = {}     # (host, joiner) -> time of the last INTRO
         self.data_path = data_path
         # board -> xuid -> entry; names: xuid -> the name that player last used
         self.boards = {'total': {}, 'weekly': {}, 'week': self.week(), 'names': {}}
@@ -65,7 +82,7 @@ class Lobby:
 
     @staticmethod
     def week():
-        return datetime.datetime.utcnow().strftime('%G-W%V')    # ISO week: resets on Monday 00:00 UTC
+        return datetime.datetime.now(datetime.timezone.utc).strftime('%G-W%V')    # ISO week: resets on Monday 00:00 UTC
 
     # ---- matches -------------------------------------------------------
     def register(self, addr, payload):
@@ -74,8 +91,10 @@ class Lobby:
         guest, flags, filled, open_slots, mods = struct.unpack_from('>IBBBQ', payload)
         name = payload[16:16 + payload[15]].decode('utf-8', 'replace')[:15]
         with self.lock:
-            if addr not in self.matches and len(self.matches) >= MAX_MATCHES:
-                return
+            if addr not in self.matches:
+                self.drop_expired()
+                if len(self.matches) >= MAX_MATCHES or sum(k[0] == addr[0] for k in self.matches) >= MAX_MATCHES_PER_ADDRESS:
+                    return
             known = addr in self.matches
             self.matches[addr] = {'ip': addr[0], 'port': addr[1], 'guest': guest, 'password': bool(flags & 1),
                                   'filled': filled, 'open': open_slots, 'mods': mods, 'name': name,
@@ -89,23 +108,51 @@ class Lobby:
             if self.matches.pop(addr, None) is not None:
                 logging.info('match at %s:%d closed', *addr)
 
-    def listing(self, requester):
+    def drop_expired(self):
         now = time.time()
-        with self.lock:
-            for key in [k for k, m in self.matches.items() if now - m['seen'] > EXPIRY]:
-                logging.info('match at %s:%d expired', *key)
-                del self.matches[key]
-            return [m for k, m in self.matches.items() if k != requester]
+        for key in [k for k, m in self.matches.items() if now - m['seen'] > EXPIRY]:
+            logging.info('match at %s:%d expired', *key)
+            del self.matches[key]
 
-    def allow(self, addr):
+    def listing(self, requester):
+        with self.lock:
+            self.drop_expired()
+            others = [m for k, m in self.matches.items() if k != requester]
+        others.sort(key=lambda m: -m['since'])
+        return others[:MAX_LISTED]
+
+    def allow(self, addr, what='ask', most=MAX_REQUESTS_PER_SECOND):
         now = time.time()
-        times = [t for t in self.request_times.get(addr[0], []) if now - t < 1.0]
-        if len(times) >= MAX_REQUESTS_PER_SECOND:
+        key = (addr[0], what)
+        times = [t for t in self.request_times.get(key, []) if now - t < 1.0]
+        if len(times) >= most:
             return False
         times.append(now)
-        self.request_times[addr[0]] = times
-        if len(self.request_times) > 10000:
+        if key not in self.request_times and len(self.request_times) > 10000:
             self.request_times.clear()
+        self.request_times[key] = times
+        return True
+
+    def may_send(self, addr, size):
+        second = int(time.monotonic())
+        if second != self.sent_second:
+            self.sent_second, self.sent, self.sent_in_all = second, {}, 0
+        mine = self.sent.get(addr[0], 0)
+        if mine + size > BYTES_PER_ADDRESS or self.sent_in_all + size > BYTES_IN_ALL:
+            return False
+        self.sent[addr[0]] = mine + size
+        self.sent_in_all += size
+        return True
+
+    def intro_due(self, host, joiner):
+        now = time.monotonic()
+        if now - self.intros.get((host, joiner), -INTRO_EVERY) < INTRO_EVERY:
+            return False
+        if len(self.intros) > 10000:
+            self.intros = {k: t for k, t in self.intros.items() if now - t < INTRO_EVERY}
+            if len(self.intros) > 10000:
+                return False
+        self.intros[(host, joiner)] = now
         return True
 
     # ---- leaderboards ---------------------------------------------------
@@ -125,8 +172,15 @@ class Lobby:
 
     def set_name(self, key, name):
         with self.lock:
-            if self.boards['names'].get(key) == name:
+            names = self.boards['names']
+            if names.get(key) == name:
                 return
+            if key not in names and len(names) >= MAX_NAMES:
+                # strangers who never finished a ranked match make room
+                for k in [k for k in names if k not in self.boards['total'] and k not in self.boards['weekly']]:
+                    del names[k]
+                if len(names) >= MAX_NAMES:
+                    return
             self.boards['names'][key] = name
             for board in ('total', 'weekly'):
                 if key in self.boards[board]:
@@ -156,8 +210,9 @@ class Lobby:
             for _ in range(count):
                 prop, kind, value = struct.unpack_from('>IBq', payload, at)
                 at += 13
-                values[prop] = value
-            if view not in VIEWS:
+                if prop in COLUMNS.values():
+                    values[prop] = max(-MAX_RESULT, min(MAX_RESULT, value))
+            if view not in VIEWS or not values:
                 continue
             board = self.board(view)
             now = time.time()
@@ -169,6 +224,8 @@ class Lobby:
                 if seen is not None and seen[1] != reporter:
                     del self.recent[same]      # the other game's copy: counted already
                     duplicate = True
+                elif len(self.recent) >= MAX_PLAYERS or (key not in board and len(board) >= MAX_PLAYERS):
+                    continue
                 else:
                     self.recent[same] = (now, reporter)
                     duplicate = False
@@ -177,7 +234,7 @@ class Lobby:
                     entry['name'] = name
                     for prop, value in values.items():
                         k = '%08x' % prop
-                        entry['values'][k] = entry['values'].get(k, 0) + value
+                        entry['values'][k] = max(-MAX_TOTAL, min(MAX_TOTAL, entry['values'].get(k, 0) + value))
                     self.dirty = True
             logging.info('%s for %r on the %s board (reported by %r): %s',
                          'same result again' if duplicate else 'results',
@@ -194,7 +251,8 @@ class Lobby:
     def read(self, payload):
         request, view, by_player, first, rows, xuid, ncols = struct.unpack_from('>IIBIHQB', payload)
         columns = struct.unpack_from('>%dH' % ncols, payload, 24)
-        if view not in VIEWS:
+        rows = min(rows, MAX_ROWS)
+        if view not in VIEWS or ncols > len(COLUMNS) * 2:
             return request, view, 0, []
         entries = self.ranked(view)
         if by_player:
@@ -233,6 +291,14 @@ def serve_udp(lobby, port):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(('0.0.0.0', port))
     logging.info('lobby listening on UDP %d', port)
+
+    def send(packet, to):
+        if lobby.may_send(to, len(packet)):
+            try:
+                sock.sendto(packet, to)
+            except OSError as e:      # an address nobody can send to: the others still get theirs
+                logging.debug('cannot send to %s:%d: %s', to[0], to[1], e)
+
     while True:
         try:
             data, addr = sock.recvfrom(4096)
@@ -242,9 +308,9 @@ def serve_udp(lobby, port):
             continue
         kind, payload = data[5], data[6:]
         try:
-            if kind == REGISTER:
+            if kind == REGISTER and lobby.allow(addr, 'register', MAX_REGISTERS_PER_SECOND):
                 lobby.register(addr, payload)
-                sock.sendto(MAGIC + bytes((VERSION, REGISTER)), addr)          # acknowledgement
+                send(MAGIC + bytes((VERSION, REGISTER)), addr)          # acknowledgement
             elif kind == UNREGISTER:
                 lobby.unregister(addr)
             elif kind == LIST and lobby.allow(addr):
@@ -258,11 +324,12 @@ def serve_udp(lobby, port):
                         out += struct.pack('>IHBBBQH', ip_to_int(m['ip']), m['port'], int(m['password']), m['filled'],
                                            m['open'], m['mods'], min(65535, int(time.time() - m['since'])))
                         out += bytes((len(name),)) + name
-                    sock.sendto(bytes(out), addr)
+                    send(bytes(out), addr)
                 # hole punching: every host sends the joiner a packet first
                 intro = MAGIC + bytes((VERSION, INTRO)) + struct.pack('>IH', ip_to_int(addr[0]), addr[1])
                 for m in matches:
-                    sock.sendto(intro, (m['ip'], m['port']))
+                    if lobby.intro_due((m['ip'], m['port']), addr):
+                        send(intro, (m['ip'], m['port']))
             elif kind == STATS and lobby.allow(addr):
                 lobby.stats(payload)
             elif kind == HELLO and lobby.allow(addr):
@@ -275,13 +342,15 @@ def serve_udp(lobby, port):
                     out += struct.pack('>QIq', x, rank, rating) + bytes((len(name),)) + name + bytes((len(cols),))
                     for c, kind_, value in cols:
                         out += struct.pack('>HBq', c, kind_, value)
-                sock.sendto(bytes(out), addr)
-        except (struct.error, IndexError, KeyError) as e:
+                send(bytes(out), addr)
+        except (struct.error, IndexError, KeyError, ValueError, OSError) as e:
             logging.debug('bad packet from %s:%d: %s', addr[0], addr[1], e)
 
 
 def serve_http(lobby, port):
     class Handler(BaseHTTPRequestHandler):
+        timeout = 10    # seconds for a request to arrive
+
         def do_GET(self):
             path = self.path.rstrip('/')
             if path in ('', '/matches'):

@@ -1,21 +1,27 @@
 # Running a Real Steel lobby server
 
 A lobby server is what lets Real Steel players find each other over the
-internet. Anyone can run one. Players type its address into the game, and
-from then on the game's own MULTIPLAYER menu just works:
+internet. Anyone can run one. Players type its address into the game and use
+the game's own MULTIPLAYER menu:
 
 * **FIND MATCHES** lists every match hosted by players using the same server.
 * **HOST MATCH** puts your match on that list.
 * **LEADERBOARDS** shows the server's rankings, built from the results of
   ranked matches played through it.
-* Joining usually works without anyone touching their router: the server
-  introduces the two games to each other so both send first (UDP hole
-  punching).
+* The server introduces the two games to each other so both send first (UDP
+  hole punching). That is meant to spare players from touching their router.
+
+> **Untested in the real world.** So far this has only been tried with copies
+> of the game on our own machines, never between two homes over the internet
+> and never with many players. If you run a server, you are among the first.
+> Please [open an issue](https://github.com/tokeneffortports/ReCompiledSteel/issues)
+> and tell us what works and what doesn't.
 
 The server never carries the fight itself. Matches are peer to peer, so a tiny
 machine can serve a lot of players. It is one Python file with no
-dependencies: `tools/lobby/realsteel_lobby.py`, in this repository and in every
-release download.
+dependencies: [`tools/lobby/realsteel_lobby.py`](https://github.com/tokeneffortports/ReCompiledSteel/blob/main/tools/lobby/realsteel_lobby.py).
+Release downloads contain it too, but take the one from the repository: it
+copes better with bad traffic than the copies in 0.8.2 and older.
 
 ---
 
@@ -185,8 +191,9 @@ only lists matches hosted through it, and keeps its own leaderboards.
 
 ### When joining fails
 
-Hole punching works on most home routers, but not all (some mobile networks
-and "strict NAT" routers block it). If a player can see a match but cannot
+Hole punching should work on many home routers, but not all (some mobile
+networks and "strict NAT" routers block it), and we have not been able to test
+it on real ones yet. If a player can see a match but cannot
 join it, the **host** forwards their game's UDP port on their router. The port
 is shown on the MULTIPLAYER panel as *YOUR PORT* (normally UDP 28700). Nothing
 changes on the server.
@@ -272,14 +279,21 @@ share the address only with people you trust.
   anything else. It never runs code from packets or touches files other than
   its data file.
 * Each address may make 10 searches, leaderboard reads, result reports or
-  hellos per second; more are dropped.
+  hellos per second; more are dropped. It may list 8 matches at once.
+* UDP senders can be faked, so a stranger could try to have the server's
+  answers sent to somebody else. To keep that useless, one address gets at
+  most 32 KB a second and the whole server sends at most 1 MB a second.
 * A listed match disappears 15 seconds after its host stops sending updates,
   so crashed games do not linger.
-* At most 2000 matches are listed at once.
+* The server keeps at most 2000 matches, and a search shows the newest 200.
+  The leaderboards hold at most 20,000 players each.
 * It runs fine as an unprivileged user (the systemd example above does that).
 * The server learns each player's public IP address and port, which it must
-  to introduce players. It shows them only to players searching for matches,
-  never in the JSON feed.
+  to introduce players. Anyone who searches gets the addresses of the hosts,
+  and each host gets the address of whoever searches. They are never in the
+  JSON feed.
+* The server's log contains players' addresses. Treat it as private, and
+  delete old logs you don't need.
 
 ## 9. Protocol reference
 
