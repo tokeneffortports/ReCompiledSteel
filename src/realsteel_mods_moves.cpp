@@ -87,6 +87,7 @@ struct Hit {
   int frame = 0;       // 30 a second, from the start of the animation
   int length = 3;
   int damage = -1, reach = -1;
+  int part_damage = -1;   // what the part it strikes loses
   char limb = 0;       // l r b, 0 = as the base move
 };
 
@@ -120,7 +121,7 @@ struct Move {
   std::string key, name, description, folder;
   int act = 0, base = kDefaultBase;
   int id = -1;                               // the number its creator claimed (docs/moves.md)
-  int energy = -1, damage = -1, reach = -1, turn = -1, recover = -1;
+  int energy = -1, damage = -1, part_damage = -1, reach = -1, turn = -1, recover = -1;
   int dodge_from = -1, dodge_to = -1;   // frames in which punches go past
   std::optional<bool> unblockable, knockdown;
   std::vector<Hit> hits;
@@ -300,7 +301,7 @@ Move ReadMove(const fs::path& folder) {
   m.folder = Utf8(folder.filename());
   std::ifstream in(folder / "move.txt");
   std::string line, animation;
-  std::vector<int> frames, lengths, damages, reaches;
+  std::vector<int> frames, lengths, damages, part_damages, reaches;
   std::vector<char> limbs;
   uint64_t hash = 1469598103934665603ull;
   while (std::getline(in, line)) {
@@ -316,6 +317,7 @@ Move ReadMove(const fs::path& folder) {
     else if (key == "base") m.base = Number(key, value, 2700, 3999);
     else if (key == "energy") m.energy = Number(key, value, 0, 1000);
     else if (key == "damage") for (const std::string& w : Words(value)) damages.push_back(Number(key, w, 0, 1000));
+    else if (key == "part_damage") for (const std::string& w : Words(value)) part_damages.push_back(Number(key, w, 0, 500));
     else if (key == "hits" || key == "hit") for (const std::string& w : Words(value)) frames.push_back(Number(key, w, 1, kMaxFrames));
     else if (key == "length") for (const std::string& w : Words(value)) lengths.push_back(Number(key, w, 1, 30));
     else if (key == "limb") {
@@ -440,13 +442,14 @@ Move ReadMove(const fs::path& folder) {
     if (frames.empty()) throw MoveError{"a move with its own animation needs the frame it hits at (hits = ...)"};
     if (frames.size() > kMaxHits) throw MoveError{"a move can hit " + std::to_string(kMaxHits) + " times at most"};
     auto at = [](const auto& list, size_t i) { return list[std::min(i, list.size() - 1)]; };
-    if (damages.size() > frames.size() || lengths.size() > frames.size() || limbs.size() > frames.size() || reaches.size() > frames.size())
+    if (damages.size() > frames.size() || part_damages.size() > frames.size() || lengths.size() > frames.size() || limbs.size() > frames.size() || reaches.size() > frames.size())
       throw MoveError{"it lists more values than hits"};
     for (size_t i = 0; i < frames.size(); ++i) {
       Hit h;
       h.frame = frames[i];
       if (!lengths.empty()) h.length = at(lengths, i);
       if (!damages.empty()) h.damage = at(damages, i);
+      if (!part_damages.empty()) h.part_damage = at(part_damages, i);
       if (!limbs.empty()) h.limb = at(limbs, i);
       if (!reaches.empty()) h.reach = at(reaches, i);
       const int next = i + 1 < frames.size() ? frames[i + 1] : last + 1;
@@ -463,8 +466,9 @@ Move ReadMove(const fs::path& folder) {
         !m.flashes.empty() || !m.effects.empty() || !m.darks.empty() || !m.slows.empty() || m.first_must_land || m.stun || m.miss_cost > 0 ||
         !m.impacts.empty() || !m.closeups.empty() || !m.hushes.empty() || m.hit_stamina >= 0 || m.miss_stamina >= 0 || m.stack > 0)
       throw MoveError{"hits, length, limb, turn, recover, dodge, first_must_land, stun, miss_cost, hit_stamina, miss_stamina, stack, sound, shake, flash, impact, closeup, hush, dark, effect and slow need the move's own animation"};
-    if (damages.size() > 1 || reaches.size() > 1) throw MoveError{"it lists more values than hits"};
+    if (damages.size() > 1 || part_damages.size() > 1 || reaches.size() > 1) throw MoveError{"it lists more values than hits"};
     if (!damages.empty()) m.damage = damages[0];
+    if (!part_damages.empty()) m.part_damage = part_damages[0];
     if (!reaches.empty()) m.reach = reaches[0];
   }
   char tag[16];
@@ -857,6 +861,14 @@ void SetDamage(Bytes& r, int damage) {
   P16(&r[12], uint32_t(damage / 4));
 }
 
+// What the struck part itself loses (head, body, left and right arm: the game
+// takes the one of the part that was hit).
+constexpr int kPartDamage[] = {14, 16, 18, 20};
+void SetPartDamage(Bytes& r, int damage) {
+  if (damage < 0) return;
+  for (int at : kPartDamage) P16(&r[at], uint32_t(damage));
+}
+
 // The records of one move, or none when the base move has none.
 std::vector<Bytes> MakeRecords(const Move& m, size_t number, const uint8_t* records, uint32_t count) {
   std::vector<Bytes> out;
@@ -879,17 +891,20 @@ std::vector<Bytes> MakeRecords(const Move& m, size_t number, const uint8_t* reco
       for (int i = 0; i < 18; ++i) r[54 + i] = 0;
       SetWindow(r, 200, 1);
       SetDamage(r, 0);
+      SetPartDamage(r, 0);
       r[80] = 0;
     } else if (!m.frames.empty()) {
       const Hit& hit = m.hits[part];
       SetWindow(r, hit.frame - pieces[part].first, hit.length);
       SetLimb(r, hit.limb, hit.reach);
       SetDamage(r, hit.damage);
+      SetPartDamage(r, hit.part_damage);
       if (m.knockdown) r[80] = *m.knockdown && part + 1 == m.hits.size() ? 1 : 0;
       if (part + 1 < m.hits.size()) r[80] = 0;   // only the last hit may send the other robot down
     } else {
       SetLimb(r, 0, m.reach);
       if (part == 0) SetDamage(r, m.damage);
+      if (part == 0) SetPartDamage(r, m.part_damage);
       if (m.knockdown) r[80] = *m.knockdown ? 1 : 0;
     }
     for (int i = 98; i < 114; ++i) r[i] = 0;   // texts, level needs, price
@@ -1622,6 +1637,8 @@ extern "C" REX_FUNC(sub_82101278) {
       const uint32_t damage = uint32_t(m.hits[part].damage * (100 + more) / 100);
       REX_STORE_U16(record + 10, uint16_t(damage));
       REX_STORE_U16(record + 12, uint16_t(damage / 4));
+      if (m.hits[part].part_damage > 0)
+        for (int at : kPartDamage) REX_STORE_U16(record + uint32_t(at), uint16_t(m.hits[part].part_damage * (100 + more) / 100));
     }
     run->victim = victim;
     // 2130 to 2139: a robot with little health left falls. In a row it stays
@@ -1658,6 +1675,29 @@ extern "C" REX_FUNC(sub_820D9D70) {
   const float after = std::min(before, before + float(ctx.f1.f64));
   __imp__sub_820D9D70(ctx, base);
   if (before > full && after > full) REX_STORE_U32(bars + 48, std::bit_cast<uint32_t>(after));
+}
+
+// Draws a robot's POWER CHARGE bar: r3 = the display, r3 + 84 = the robot's
+// bars. It makes the bar as long as what is left divided by a full one, so more
+// than full ran on past its end, over to the other robot's. It gets a copy
+// that says full instead (on the stack); the fight keeps the real figure.
+extern "C" REX_FUNC(__imp__sub_823D9F48);
+extern "C" REX_FUNC(sub_823D9F48) {
+  const uint32_t at = ctx.r3.u32 + 84, bars = REX_LOAD_U32(at);
+  if (bars == 0 || !(std::bit_cast<float>(REX_LOAD_U32(bars + 48)) > std::bit_cast<float>(REX_LOAD_U32(bars + 52)))) {
+    __imp__sub_823D9F48(ctx, base);
+    return;
+  }
+  constexpr uint32_t kCopied = 580, kFrame = 704;   // it reads +48, +52 and +576
+  const uint32_t stack = ctx.r1.u32, frame = stack - kFrame, copy = frame + 96;
+  REX_STORE_U32(frame, stack);
+  for (uint32_t i = 0; i < kCopied; i += 4) REX_STORE_U32(copy + i, REX_LOAD_U32(bars + i));
+  REX_STORE_U32(copy + 48, REX_LOAD_U32(copy + 52));
+  REX_STORE_U32(at, copy);
+  ctx.r1.u64 = frame;
+  __imp__sub_823D9F48(ctx, base);
+  ctx.r1.u64 = stack;
+  REX_STORE_U32(at, bars);
 }
 
 // A robot's script commands: r3 = the object that runs them.

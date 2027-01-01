@@ -104,6 +104,38 @@ Figures EqualFigures(const Figures& f, double rating, uint8_t* base) {
   return out;
 }
 
+// The rating goes with percent squared, as if all four large figures were that
+// much higher. But a blow does attack minus defense, half its worth at least: a
+// slow, heavy robot with both health and defense multiplied could hardly be
+// hurt. So its speeds and recoveries go up too, and the large figures move
+// towards an even mix; then they are scaled to the same rating.
+Figures StrongFigures(const Figures& f, double rating, int percent, uint8_t* base) {
+  const double c = Float(base, 0x8200214Cu), c2 = Float(base, 0x82004344u), c3 = Float(base, 0x820020DCu);
+  const double sum = f.hp + f.power + f.attack + f.defense;
+  if (percent <= 100 || rating < 1.0 || c2 <= 0.0 || c3 <= 0.0 || sum <= 0.0) return f;
+  auto level = [c](int x) { return 1.0 + c * x; };
+  auto big = [&](const Figures& v) {
+    return v.hp * level(v.damage_recovery) + v.attack * level(v.punch) +
+           v.defense * level(v.mobility) * level(v.resilience) +
+           v.power * level(v.movement) * level(v.power_recovery);
+  };
+  const double strength = percent / 100.0, more = 1.0 - 1.0 / strength;
+  const double now = std::sqrt(rating / c3) / c2, bonus = now - big(f), wanted = now * strength;
+  if (wanted <= bonus) return f;
+  Figures out = f;
+  for (int* v : {&out.mobility, &out.movement, &out.punch, &out.resilience, &out.damage_recovery, &out.power_recovery})
+    if (*v < 10) *v = int(std::lround(*v + (10 - *v) * more));
+  const double mix = std::min(1.0, more * 2.0);
+  auto blend = [&](double own, double even) { return own * (1.0 - mix) + sum * even * mix; };
+  out.hp = blend(f.hp, .38);
+  out.power = blend(f.power, .20);
+  out.attack = blend(f.attack, .20);
+  out.defense = blend(f.defense, .22);
+  const double scale = (wanted - bonus) / big(out);
+  for (double* v : {&out.hp, &out.power, &out.attack, &out.defense}) *v *= scale;
+  return out;
+}
+
 void Pad(PPCContext& ctx, uint8_t* base, uint32_t user, uint16_t buttons) {
 #ifdef RS_DEV_STATE
   if (user == 0) DevState(base);

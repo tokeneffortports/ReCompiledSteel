@@ -47,6 +47,10 @@ class RobotSource {
   std::optional<std::vector<uint8_t>> Build(int slot, char kind, uint32_t item,
                                             const std::vector<uint8_t>& template_data);
 
+  // The areas the garage's Designer can paint in a part: the last palette
+  // entry of each, 0 for those it does not have. After Check().
+  std::array<uint8_t, 4> PaintAreas(int slot) const;
+
   const std::filesystem::path& folder() const { return folder_; }
 
  private:

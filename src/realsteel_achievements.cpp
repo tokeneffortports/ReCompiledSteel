@@ -96,7 +96,7 @@ bool YesNo(const std::string& key, const std::string& value) {
 // The name of the mod itself, for "this" and for the key.
 std::string NameOf(const fs::path& folder) {
   std::error_code ec;
-  for (const char* f : {"robot.txt", "arena.txt", "move.txt", "league.txt"}) {
+  for (const char* f : {"robot.txt", "core.txt", "arena.txt", "move.txt", "league.txt"}) {
     if (!fs::is_regular_file(folder / f, ec)) continue;
     std::ifstream in(folder / f);
     for (std::string line; std::getline(in, line);) {

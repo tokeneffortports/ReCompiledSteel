@@ -32,10 +32,12 @@ opponent = ZEUS, 150
 - Names are the ones shown in character select or in the game's own leagues.
   It can be a robot of the game, of an add-on, or a mod with `fighter = yes`
   (see [modding.md](modding.md)).
-- The number after the comma is the strength in percent, 25 to 400: health,
-  power, attack and defense are that much of what the robot normally has.
-  Without one it is 100.
-  The battle rating goes with its square: 200 makes it four times as high.
+- The number after the comma is the strength in percent, 25 to 400. Without
+  one it is 100. The battle rating goes with its square: 200 makes it four
+  times as high. Below 100, health, power, attack and defense are that much of
+  what the robot normally has. Above it, its speeds and recoveries go up as
+  well, and the four large figures become more even: a slow robot gets
+  quicker instead of impossible to hurt.
 - If a robot is not installed, the league is left out and the game says which
   one is missing. So say in your readme which mods it needs, and which add-ons.
 - If an arena mod is missing, the fights are in the Underworld.

@@ -23,7 +23,8 @@
   1.2 with the extensions the game needs (tested on a Retroid Pocket Nova)
 - **Your own copy of Real Steel** from an Xbox 360: the Xbox Live Arcade game
   and its title update (**required**), plus the add-on packs if you have them
-  (all 22 are supported)
+  (all 22 are supported). The garage's Designer needs **REAL STEEL Add-on 01**;
+  without it the game only offers its sample version
 
 ## Installing
 
@@ -194,6 +195,7 @@ id.
 | Make | Guide |
 | --- | --- |
 | Robots, and fighters for character select | [docs/modding.md](docs/modding.md) |
+| Generators, hydraulic fluids and motherboards | [docs/modding.md](docs/modding.md#generators-fluids-and-motherboards) |
 | Arenas | [docs/arenas.md](docs/arenas.md) |
 | Tech moves | [docs/moves.md](docs/moves.md) |
 | Leagues | [docs/leagues.md](docs/leagues.md) |
@@ -206,9 +208,10 @@ have its own models, textures, name, stats and price, built on any of the 24
 stock skeletons. The game builds each robot itself when it starts, from your
 own copy of the game, so a mod is just its models and pictures: no game data,
 nothing to run. It can also be a fighter of its own in character select, with
-its own picture, fighting style, stats and moves. Mod robots need one of the
-game's later add-ons, **REAL STEEL Add-on 19 or newer**. If one can't be loaded
-the game says which and why.
+its own picture, fighting style, stats and moves. A single generator, fluid or
+motherboard for any robot takes just a small text file. Mod robots and parts
+need one of the game's later add-ons, **REAL STEEL Add-on 19 or newer**. If one
+can't be loaded the game says which and why.
 
 Four robots made for this project come with every release as a separate,
 optional download (**ReCompiledSteel-mods-….zip**, public domain):

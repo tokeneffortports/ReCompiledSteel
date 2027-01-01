@@ -188,6 +188,24 @@ void add_part_tables(Node* dst_group, Node* dst_stats, Node* src_group, Node* sr
 }
 
 
+// The areas the Designer offers for a part (see RobotSource::PaintAreas): four
+// bytes of its menu record, twice, and of its paint record.
+void set_areas(Node* group, int slot, uint32_t id, const std::array<uint8_t, 4>& last) {
+  Node* menu = group ? group->child(hex4(slot)) : nullptr;
+  Node* paint = group ? group->child(hex4(0x64 + slot)) : nullptr;
+  if (!menu || !paint) throw Failure("menu table for slot missing");
+  const size_t index = part_index(menu, id);
+  Bytes m = menu->data, p = paint->data;
+  const size_t at = 8 + index * 60, pt = 4 + index * 40;
+  if (at + 60 > m.size() || pt + 40 > p.size()) throw Failure("part tables too short");
+  std::memcpy(&m[at], last.data(), 4);
+  std::memcpy(&m[at + 4], last.data(), 4);
+  std::memcpy(&p[pt + 2], last.data(), 4);
+  p[pt + 6] = *std::max_element(last.begin(), last.end());
+  menu->set_data(std::move(m));
+  paint->set_data(std::move(p));
+}
+
 // String tables that hold the part names: u32 0, u32 count, count x (offset,
 // length incl. NUL, id, 0) sorted by id, then the texts.
 std::map<uint32_t, Bytes> read_strings(const Node& node) {
@@ -292,6 +310,96 @@ Base resolve_base(const std::string& name, Archive& tu, Archive& text) {
   throw Failure("no complete part set called " + name + " (see docs/modding.md for the choices)");
 }
 
+// A core part on its own (core.txt): a generator, a hydraulic fluid or a
+// motherboard for the garage. It has no model, only records: a copy of those
+// of a stock one with its own name, text and figures.
+struct CoreValue {
+  size_t at = 0, size = 2;   // bytes of the stats record
+  int value = 0;
+};
+constexpr int kGeneratorSlot = 8, kFluidSlot = 9, kBoardSlot = 10;
+
+// The stock core part of that name ("KING 10Z", spaces and case do not matter).
+Base resolve_core(const std::string& name, int slot, Archive& tu, Archive& text) {
+  auto plain = [](const std::string& v) {
+    std::string out;
+    for (char c : v)
+      if (c > 32 && c < 127) out.push_back(char(std::toupper(uint8_t(c))));
+    return out;
+  };
+  std::map<uint32_t, Bytes> strings;
+  for (auto& g : text.groups)
+    for (auto& entry : g.nodes)
+      entry->walk([&](Node& node) {
+        if (strings.empty() && !node.has_children && node.data.size() > 24 && le32(&node.data[16]) == 10000)
+          strings = read_strings(node);
+      });
+  const std::string want = plain(name);
+  for (int group = 0; group <= 3 && !want.empty(); ++group) {
+    Node* table = tu.find("/BATS/INIT/001D/" + hex4(group) + "/" + hex4(slot));
+    if (table == nullptr) continue;
+    const uint32_t count = le32(&table->data[0]);
+    for (uint32_t i = 0; i < count; ++i) {
+      const uint8_t* rec = &table->data[8 + i * 60];
+      const auto it = strings.find(le32(rec + 52));
+      if (it != strings.end() && plain(std::string(it->second.begin(), it->second.end())) == want) return {group, le16(rec + 12)};
+    }
+  }
+  throw Failure(std::string("the game has no ") + (slot == kGeneratorSlot ? "generator" : slot == kFluidSlot ? "hydraulic fluid" : "motherboard") +
+                " called " + name + " (see docs/modding.md)");
+}
+
+// The name and the description of a core part, in every language's table.
+std::pair<uint32_t, uint32_t> add_core_strings(Archive& text, const std::string& name, const std::string& description) {
+  std::pair<uint32_t, uint32_t> result;
+  for (auto& g : text.groups)
+    for (auto& entry : g.nodes)
+      entry->walk([&](Node& node) {
+        if (node.has_children || node.data.size() <= 24 || le32(&node.data[16]) != 10000) return;
+        auto strings = read_strings(node);
+        const uint32_t next = strings.rbegin()->first + 1;
+        Bytes a(name.begin(), name.end()), b(description.begin(), description.end());
+        a.push_back(0);
+        b.push_back(0);
+        strings[next] = a;
+        strings[next + 1] = b;
+        result = {next, next + 1};
+        write_strings(&node, strings);
+      });
+  if (result.first == 0) throw Failure("no part-name string table found");
+  return result;
+}
+
+// Copies of a stock core part's menu, paint and stats records into group 3.
+void add_core_tables(Node* dst_group, Node* dst_stats, Node* src_group, Node* src_stats, uint32_t src_id, int slot, uint32_t new_id,
+                     const std::pair<uint32_t, uint32_t>& strings, const std::vector<CoreValue>& values) {
+  Node* src_menu = src_group ? src_group->child(hex4(slot)) : nullptr;
+  Node* dst_menu = dst_group ? dst_group->child(hex4(slot)) : nullptr;
+  Node* src_paint = src_group ? src_group->child(hex4(0x64 + slot)) : nullptr;
+  Node* dst_paint = dst_group ? dst_group->child(hex4(0x64 + slot)) : nullptr;
+  if (!src_menu || !dst_menu || !src_paint || !dst_paint) throw Failure("menu table for slot missing");
+  const size_t index = part_index(src_menu, src_id);
+  append_record_from(dst_menu, src_menu, 8, false, 0, index, [&](Bytes& rec) {
+    for (size_t off : {12u, 14u, 16u})
+      if (le16(&rec[off]) == src_id) put_le16(&rec[off], new_id);
+    put_le32(&rec[52], strings.first);
+    put_le32(&rec[56], strings.second);
+  });
+  append_record_from(dst_paint, src_paint, 4, false, 0, index, [](Bytes&) {});
+  if (dst_stats == nullptr) return;
+  Node* from = src_stats ? src_stats->child(hex4(slot)) : nullptr;
+  Node* to = dst_stats->child(hex4(slot));
+  if (!from || !to) throw Failure("stats table for slot missing");
+  append_record_from(to, from, 8, true, 4, index, [&](Bytes& rec) {
+    for (const CoreValue& v : values) {
+      if (v.at + v.size > rec.size()) continue;
+      if (v.size == 1) rec[v.at] = uint8_t(v.value);
+      else if (v.size == 2) put_le16(&rec[v.at], uint16_t(v.value));
+      else put_le32(&rec[v.at], uint32_t(v.value));
+    }
+  });
+}
+
 // The menu says "Xbox LIVE" where this port offers plain multiplayer: the
 // main-menu item, that menu's title and the session items are renamed in
 // every language table (string ids are the same in all of them).
@@ -370,7 +478,23 @@ struct Robot {
   std::vector<std::pair<int, int>> stages;
   std::map<int, std::string> stage_names;
   bool select = true;             // select = 0: not in character select (e.g. a stage-only boosted copy)
+  int core = 0;                   // the slot of a core part (8..10), 0: a robot. |base| is then a stock part's name
+  std::string description;        // of a core part
+  std::vector<CoreValue> core_values;
 };
+
+// In mods_standard.txt and for a placeholder: "#<slot> <stock part>".
+std::string core_mark(int slot, const std::string& base) { return "#" + std::to_string(slot) + " " + base; }
+bool read_core_mark(const std::string& mark, int* slot, std::string* base) {
+  if (mark.size() < 4 || mark[0] != '#') return false;
+  const size_t space = mark.find(' ');
+  const int n = std::atoi(mark.c_str() + 1);
+  if (space == std::string::npos || n < kGeneratorSlot || n > kBoardSlot) return false;
+  *slot = n;
+  *base = mark.substr(space + 1);
+  return true;
+}
+const char* core_default(int slot) { return slot == kGeneratorSlot ? "MIGHTY 1350" : slot == kFluidSlot ? "ENHANCED FLUID" : "STOCK CIRCUITBOARD"; }
 
 // "8'2", "8'2.25", "8 2" -> quarter inches; 0 when it is no height below 100 feet.
 int read_height(const std::string& text) {
@@ -1107,8 +1231,56 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
     // next start (mods_ids.txt: "<index> <id slot 1> ... <id slot 10> <name>").
     std::string ids_text;
     std::map<std::string, Standard> standards = read_standards(root);
+    auto add_entry = [&](uint32_t type, uint32_t row, uint32_t item, uint32_t x, const std::string& label) {
+      app_le16(entries, 0x40);
+      app_le16(entries, uint32_t(entries.size() / 0x40) + 1);
+      app_le16(entries, type);
+      app_le16(entries, kPackageNumber);
+      app_le16(entries, 0);
+      app_le16(entries, row);
+      app_le16(entries, 0);
+      app_le16(entries, 0);
+      app_le32(entries, item);
+      app_le32(entries, x);
+      entries.resize(entries.size() + 8, 0);
+      std::string l = label.substr(0, 31);
+      l.resize(32, 0);
+      app(entries, l);
+    };
     for (const Robot& robot : robots) {
       const int number = robot.index + 1;
+      if (robot.core != 0) {
+        const int slot = robot.core;
+        const Base base = resolve_core(robot.base, slot, tu, text);
+        const uint32_t id = stock_max[slot] + 1 + uint32_t(robot.index);
+        const std::string src_group = hex4(base.group);
+        const auto strings = add_core_strings(text, robot.name, robot.description);
+        for (const char* section : {"BATS", "BATH"}) {
+          const std::string p = std::string("/") + section + "/INIT/";
+          for (Archive* to : {&misc, &tu})
+            add_core_tables(to->find(p + "001D/" + kGroup), to->find(p + "001E/" + kGroup), to->find(p + "001D/" + src_group),
+                            to->find(p + "001E/" + src_group), base.id, slot, id, strings, robot.core_values);
+        }
+        add_core_tables(edit.find("/EDIT/MENU/0000"), nullptr, misc.find("/BATS/INIT/001D/" + src_group), nullptr, base.id, slot, id,
+                        strings, {});
+        if (!robot.models.empty() || !standards.count(robot.name)) standards[robot.name] = {base.id + 1, core_mark(slot, robot.base)};
+        // one bind row and one catalog entry: the player owns it
+        app_le32(bind_data, 0x7E000000u | (uint32_t(number) << 16) | (uint32_t(slot - 1) << 8));
+        app_le16(bind_data, 0x0B + slot - 1);
+        app_le16(bind_data, id);
+        bind_data.resize(bind_data.size() + 22, 0);
+        app_le16(bind_data, 9999);
+        char label[48];
+        std::snprintf(label, sizeof(label), "MOD_ASM_%03d_%s", number, kSlots[slot - 1]);
+        add_entry(5, rows, 1000000 + uint32_t(slot) * 10000 + id, (uint32_t(robot.index % 19) + 1) * 100 + 0x0B + uint32_t(slot) - 1, label);
+        rows += 1;
+        ids_text += std::to_string(robot.index);
+        for (int n = 1; n <= 10; ++n) ids_text += ' ' + std::to_string(stock_max[n] + 1 + uint32_t(robot.index));
+        ids_text += ' ' + robot.name + '\n';
+        REXLOG_INFO("[mods] {} {}{} (based on {}): part {:X}", kSlots[slot - 1], robot.name,
+                    robot.models.empty() ? " (placeholder, folder removed)" : "", robot.base, id);
+        continue;
+      }
       // the catalog's set number indexes a 20-entry table in the game (any
       // larger value corrupts memory), so robots share set numbers 1..19
       const uint32_t set_no = uint32_t(robot.index % 19) + 1;
@@ -1234,6 +1406,13 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
               if (kind == 'T' && item == 1600 + n - 1) finished[n].glow = child->data;
             }
           }
+          if (kind == 'M' && source) {
+            const std::array<uint8_t, 4> areas = source->PaintAreas(n);
+            for (Archive* to : {&misc, &tu})
+              for (const char* section : {"BATS", "BATH"})
+                set_areas(to->find(std::string("/") + section + "/INIT/001D/" + kGroup), n, ids[n], areas);
+            set_areas(edit.find("/EDIT/MENU/0000"), n, ids[n], areas);
+          }
           auto pos = g->nodes.begin();
           while (pos != g->nodes.end() && (*pos)->name < new_name) ++pos;
           g->nodes.insert(pos, std::move(copy_node));
@@ -1266,30 +1445,14 @@ void build_package(const fs::path& root, const fs::path& game, const fs::path& u
       bind_data.resize(bind_data.size() + 4, 0);
       app_le16(bind_data, 9999);
       rows += 11;
-      auto entry = [&](uint32_t type, uint32_t row, uint32_t item, uint32_t x, const std::string& label) {
-        app_le16(entries, 0x40);
-        app_le16(entries, uint32_t(entries.size() / 0x40) + 1);
-        app_le16(entries, type);
-        app_le16(entries, kPackageNumber);
-        app_le16(entries, 0);
-        app_le16(entries, row);
-        app_le16(entries, 0);
-        app_le16(entries, 0);
-        app_le32(entries, item);
-        app_le32(entries, x);
-        entries.resize(entries.size() + 8, 0);
-        std::string l = label.substr(0, 31);
-        l.resize(32, 0);
-        app(entries, l);
-      };
       for (int slot = 0; slot < 10; ++slot) {
         char label[48];
         std::snprintf(label, sizeof(label), "MOD_ASM_%03d_%s", number, kSlots[slot]);
-        entry(5, first_row + slot, 1000000 + (slot + 1) * 10000 + ids[slot + 1], set_no * 100 + 0x0B + slot, label);
+        add_entry(5, first_row + slot, 1000000 + (slot + 1) * 10000 + ids[slot + 1], set_no * 100 + 0x0B + slot, label);
       }
       char label[48];
       std::snprintf(label, sizeof(label), "MOD_ASM_%03d_SET", number);
-      entry(10, first_row + 10, set_no, 0x15, label);
+      add_entry(10, first_row + 10, set_no, 0x15, label);
       ids_text += std::to_string(robot.index);
       for (int slot = 1; slot <= 10; ++slot) ids_text += ' ' + std::to_string(ids[slot]);
       ids_text += ' ' + robot.name + '\n';
@@ -1548,6 +1711,86 @@ std::string file_stamp(const fs::path& f) {
          std::to_string(static_cast<long long>(fs::last_write_time(f).time_since_epoch().count()));
 }
 
+// core.txt: name, type (generator, fluid, motherboard), based_on (a stock part
+// of that type), description, id, and the figures. Throws what is wrong.
+Robot read_core(const fs::path& folder) {
+  // Checked against the stock parts' descriptions and the garage (2027-01-01).
+  struct Figure {
+    size_t at, size;
+    int low, high;
+  };
+  static const std::map<std::string, Figure> kFigures = {
+      {"hp", {0, 2, -9999, 9999}},          {"core_hp", {0, 2, -9999, 9999}},   {"power_charge", {2, 2, -9999, 9999}},
+      {"attack", {4, 2, -9999, 9999}},      {"defense", {6, 2, -9999, 9999}},   {"mobility", {8, 1, -9, 9}},
+      {"movement_speed", {10, 1, -9, 9}},   {"punch_speed", {11, 1, -9, 9}},    {"resilience", {14, 1, -9, 9}},
+      {"damage_recovery", {15, 1, -9, 9}},  {"power_recovery", {16, 1, -9, 9}}, {"energy", {18, 2, -9999, 9999}},
+      {"energy_output", {20, 2, 0, 9999}},  {"generator_power", {22, 2, 0, 999}}, {"weight_capacity", {26, 2, -999, 999}},
+      {"weight", {30, 2, 0, 999}},          {"price", {36, 4, 0, 999999}},
+  };
+  auto trim = [](std::string v) {
+    const size_t a = v.find_first_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : v.substr(a, v.find_last_not_of(" \t\r\n") - a + 1);
+  };
+  auto lower = [](std::string v) {
+    for (char& c : v) c = char(std::tolower(uint8_t(c)));
+    return v;
+  };
+  auto plain = [&](const std::string& v, size_t most, bool upper) {
+    std::string out;
+    for (char c : v)
+      if (c >= 32 && c < 127 && c != '|') out.push_back(upper ? char(std::toupper(uint8_t(c))) : c);
+    return trim(out.substr(0, most));
+  };
+  Robot r;
+  r.base.clear();
+  r.models = folder;
+  r.folder = Utf8(folder.filename());
+  std::ifstream in(folder / "core.txt", std::ios::binary);
+  bool first = true;
+  for (std::string line; std::getline(in, line);) {
+    if (first && line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
+    first = false;
+    line = trim(line.substr(0, line.find('#')));
+    const size_t eq = line.find('=');
+    if (line.empty() || line.front() == '[') continue;
+    if (eq == std::string::npos) throw Failure("core.txt: \"" + line + "\" is not a \"name = value\" line");
+    const std::string key = lower(trim(line.substr(0, eq))), value = trim(line.substr(eq + 1));
+    if (key == "name") {
+      r.name = plain(value, 26, true);
+    } else if (key == "type") {
+      const std::string t = lower(value);
+      r.core = t == "generator" ? kGeneratorSlot : t == "fluid" || t == "oil" || t == "hydraulic fluid" ? kFluidSlot : t == "motherboard" ? kBoardSlot : 0;
+      if (r.core == 0) throw Failure("core.txt: type is generator, fluid or motherboard");
+    } else if (key == "based_on") {
+      r.base = plain(value, 40, true);
+    } else if (key == "description") {
+      r.description = plain(value, 120, false);
+    } else if (key == "id") {
+      const int id = std::atoi(value.c_str());
+      if (id < 0 || id >= kIndexSpace || std::to_string(id) != value)
+        throw Failure("core.txt: id is a number from 0 to " + std::to_string(kIndexSpace - 1));
+      r.wanted_index = id;
+    } else if (const auto it = kFigures.find(key); it != kFigures.end()) {
+      const Figure& f = it->second;
+      char* end = nullptr;
+      const long v = std::strtol(value.c_str(), &end, 10);
+      if (value.empty() || *end != 0 || v < f.low || v > f.high)
+        throw Failure("core.txt: " + key + " is a number from " + std::to_string(f.low) + " to " + std::to_string(f.high));
+      r.core_values.push_back({f.at, f.size, int(v)});
+    } else if (key != "author" && key != "version") {
+      REXLOG_WARN("[mods] {}: core.txt has no \"{}\" (ignored)", r.folder, key);
+    }
+  }
+  if (r.name.empty()) throw Failure("its core.txt needs a name (name = ...)");
+  if (r.core == 0) throw Failure("its core.txt needs a type (type = generator, fluid or motherboard)");
+  if (r.base.empty()) r.base = core_default(r.core);
+  if (r.description.empty()) r.description = "Mod part based on " + r.base;
+  r.sig = "core " + std::to_string(r.core) + " " + r.name + " based on " + r.base + "|" + r.description;
+  for (const CoreValue& v : r.core_values) r.sig += " " + std::to_string(v.at) + "=" + std::to_string(v.value);
+  r.sig += "\n";
+  return r;
+}
+
 // Robot folders of the given places in order (the mods folder, then the
 // fighters the setup imported from another game): each folder a robot.
 std::vector<Robot> scan(const std::vector<fs::path>& places, const fs::path& root, std::string& signature) {
@@ -1618,6 +1861,16 @@ std::vector<Robot> scan(const std::vector<fs::path>& places, const fs::path& roo
       if (fs::is_regular_file(folder / "arena.txt")) continue;   // an arena: InstallArenas
       if (fs::is_regular_file(folder / "move.txt")) continue;    // a move: InstallMoves
       if (fs::is_regular_file(folder / "league.txt")) continue;  // a league: ReadLeagues
+      if (fs::is_regular_file(folder / "core.txt")) {
+        try {
+          Robot core = read_core(folder);
+          signature += core.sig;
+          robots.push_back(std::move(core));
+        } catch (const std::exception& e) {
+          Notice(Utf8(folder.filename()) + " not loaded: " + e.what());
+        }
+        continue;
+      }
       REXLOG_WARN("[mods] {}: no robot.txt, skipped", Utf8(folder.filename()));
       continue;
     }
@@ -1795,6 +2048,15 @@ std::vector<Robot> scan(const std::vector<fs::path>& places, const fs::path& roo
     robot.sig = sig;
     robots.push_back(std::move(robot));
   }
+  // The name is what a part is known by: a core part with that of another mod stays out.
+  std::set<std::string> names;
+  for (const Robot& r : robots)
+    if (r.core == 0) names.insert(r.name);
+  std::erase_if(robots, [&](const Robot& r) {
+    if (r.core == 0 || names.insert(r.name).second) return false;
+    Notice(r.folder + " not loaded: another mod is called " + r.name + " too");
+    return true;
+  });
   return robots;
 }
 
@@ -1958,7 +2220,9 @@ void check_robots(std::vector<Robot>& robots, const fs::path& root, const fs::pa
           tu = std::make_unique<Archive>(update_in / "pac" / "misc.pac");
           text = std::make_unique<Archive>(update_in / "pac" / "string.pac");
         }
-        if (robot.full) {
+        if (robot.core != 0) {
+          resolve_core(robot.base, robot.core, *tu, *text);
+        } else if (robot.full) {
           // a full robot needs the robot database, the select icons and a
           // character pack in the newest official add-on package
           for (const char* f : {"pac/ch/chEtc.pac", "pac/DLC_HD.pac", "pac/ch/ch100.pac"})
@@ -2221,7 +2485,7 @@ void InstallOnce(rex::PathConfig& paths) {
   try {
     const std::vector<fs::path> places = ModPlaces(paths);
     const fs::path& mods = places[0];
-    std::string signature = "loader 32 ";   // bump when the package layout changes (11: DLC stages 4-9, 15: unique sort keys, 18: newest add-on)
+    std::string signature = "loader 35 ";   // bump when the package layout changes (11: DLC stages 4-9, 15: unique sort keys, 18: newest add-on)
     {
       std::lock_guard<std::mutex> lock(g_notice_mutex);
       g_notices.clear();
@@ -2330,6 +2594,19 @@ void InstallOnce(rex::PathConfig& paths) {
         // looks like the set it is based on, if that can be had
         std::string base = "BASENJA";
         const auto st = standards.find(name);
+        Robot core;
+        if (st != standards.end() && read_core_mark(st->second.base, &core.core, &core.base)) {
+          core.name = name;
+          core.index = index;
+          core.description = "Its mod is not installed any more";
+          robots.push_back(std::move(core));
+          if (const auto ids = mod_ids.find(name); ids != mod_ids.end()) {
+            int used = 0;
+            for (const std::string& save : saves) used += std::max(0, CountParts(save, ids->second));
+            AddGoneMod(name, index, used);
+          }
+          continue;
+        }
         if (st != standards.end() && !st->second.base.empty() && standard_ok(st->second.base, paths, root)) base = st->second.base;
         robots.push_back({name, fs::path(), index, base});
         if (const auto ids = mod_ids.find(name); ids != mod_ids.end()) {
@@ -2349,7 +2626,7 @@ void InstallOnce(rex::PathConfig& paths) {
       const std::string white(16, char(0xFF));
       for (const Robot& r : robots) {
         const auto ids = mod_ids.find(r.name);
-        if (r.full || ids == mod_ids.end()) continue;
+        if (r.full || r.core != 0 || ids == mod_ids.end()) continue;
         const bool worn = std::any_of(saves.begin(), saves.end(), [&](const std::string& d) { return CountParts(d, ids->second) > 0; });
         if (!worn) continue;
         const StockSet stock = stock_set(r.base, paths, root);

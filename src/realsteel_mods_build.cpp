@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -82,10 +83,10 @@ Image resize(const Image& img, int w, int h) {
   return out;
 }
 
-// pngio.quantize: up to 256 colours as they are; more are binned at 5 bits a
-// channel, the 256 fullest bins become the palette (ties: lower bin first)
+// pngio.quantize: up to |most| (256) colours as they are; more are binned at 5 bits a
+// channel, the |most| fullest bins become the palette (ties: lower bin first)
 // and every bin takes its nearest palette colour.
-void quantize(const Image& img, std::vector<std::array<uint8_t, 3>>& palette, Bytes& index) {
+void quantize(const Image& img, std::vector<std::array<uint8_t, 3>>& palette, Bytes& index, size_t most = 256) {
   const size_t n = size_t(img.w) * img.h;
   std::vector<uint32_t> keys(n);
   for (size_t i = 0; i < n; ++i) {
@@ -97,7 +98,7 @@ void quantize(const Image& img, std::vector<std::array<uint8_t, 3>>& palette, By
   uniq.erase(std::unique(uniq.begin(), uniq.end()), uniq.end());
   index.resize(n);
   palette.clear();
-  if (uniq.size() <= 256) {
+  if (uniq.size() <= most) {
     for (uint32_t k : uniq) palette.push_back({uint8_t(k >> 16), uint8_t(k >> 8), uint8_t(k)});
     for (size_t i = 0; i < n; ++i)
       index[i] = uint8_t(std::lower_bound(uniq.begin(), uniq.end(), keys[i]) - uniq.begin());
@@ -124,7 +125,7 @@ void quantize(const Image& img, std::vector<std::array<uint8_t, 3>>& palette, By
   std::vector<uint32_t> order(bins.size());
   std::iota(order.begin(), order.end(), 0u);
   std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return counts[a] > counts[b]; });
-  const size_t colours = std::min<size_t>(256, order.size());
+  const size_t colours = std::min<size_t>(most, order.size());
   std::vector<std::array<int, 3>> pal(colours);
   for (size_t k = 0; k < colours; ++k)
     for (int c = 0; c < 3; ++c) pal[k][c] = int(std::nearbyint(sums[order[k]][c] / double(counts[order[k]])));
@@ -205,7 +206,30 @@ struct Corner {
 struct Face {
   std::array<Corner, 4> c;
   int n = 0;
+  int area = -1;              // see area_of
 };
+
+// The garage's Designer paints a part in up to four areas, and a mesh says
+// which one it is in by its group number: the part's first number + 0 to 3,
+// or + 4 for what is never painted. A creator picks it with the face's
+// material: area_1 to area_4, area_none (anything after that, such as
+// ".001", is fine). A part without any is all one area; in a part with some,
+// the faces without one are never painted.
+//
+// The paint itself goes by the colour texture: each area has its own range of
+// the 256 palette entries (kAreaLast, as in the game's own parts), the entries
+// after the last one are never painted.
+int area_of(const std::string& material) {
+  static const std::pair<const char*, int> kAreas[] = {{"area_1", 0}, {"area_2", 1}, {"area_3", 2}, {"area_4", 3}, {"area_none", 4}};
+  for (const auto& [name, area] : kAreas) {
+    const std::string n = name;
+    if (material.rfind(n, 0) == 0 && (material.size() == n.size() || !std::isalnum(uint8_t(material[n.size()])))) return area;
+  }
+  return -1;
+}
+constexpr uint32_t kFirstArea[8] = {0, 0, 7, 14, 24, 31, 38, 45};   // by slot
+constexpr int kNeverPainted = 4;
+constexpr uint8_t kAreaLast[5][4] = {{}, {0x7F}, {0x5F, 0xBF}, {0x4F, 0x8F, 0xCF}, {0x3F, 0x6F, 0x9F, 0xCF}};   // by number of areas
 
 std::string lower(std::string s) {
   for (char& c : s) c = char(std::tolower(uint8_t(c)));
@@ -238,6 +262,67 @@ struct RobotSource::Part {
   std::vector<std::pair<uint32_t, std::vector<Face>>> faces;   // by bone, in the file's order
   std::vector<Weights> blends;
   std::map<std::string, std::optional<Image>> images;          // role -> picture (loaded on first use)
+  int areas = 0;                                               // how many its materials name, 0: none, all is one
+
+  // Once all faces are read: areas numbered from 0 without gaps, as the
+  // Designer lists them.
+  void SortAreas() {
+    std::set<int> used;
+    for (const auto& [bone, list] : faces)
+      for (const Face& f : list)
+        if (f.area >= 0 && f.area < kNeverPainted) used.insert(f.area);
+    bool named = !used.empty();
+    for (const auto& [bone, list] : faces)
+      for (const Face& f : list) named = named || f.area == kNeverPainted;
+    areas = int(used.size());
+    for (auto& [bone, list] : faces)
+      for (Face& f : list) {
+        if (!named) f.area = 0;
+        else if (f.area < 0 || f.area >= kNeverPainted) f.area = kNeverPainted;
+        else f.area = int(std::distance(used.begin(), used.find(f.area)));
+      }
+    plain = !named;
+  }
+  bool plain = true;
+
+  // Which area each pixel of its w x h colour texture belongs to, from the
+  // faces that show it; the pixels between them go with the nearest.
+  std::vector<int8_t> AreaMap(int w, int h) const {
+    std::vector<int8_t> map(size_t(w) * h, -1);
+    for (const auto& [bone, list] : faces)
+      for (const Face& f : list)
+        for (int t = 2; t < f.n; ++t) {
+          const Corner* c[3] = {&f.c[0], &f.c[t - 1], &f.c[t]};
+          double x[3], y[3];
+          for (int k = 0; k < 3; ++k) x[k] = c[k]->u * w - .5, y[k] = c[k]->v * h - .5;
+          const double size = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+          if (std::abs(size) < 1e-9) continue;
+          const int x0 = std::max(0, int(std::floor(std::min({x[0], x[1], x[2]})))), x1 = std::min(w - 1, int(std::ceil(std::max({x[0], x[1], x[2]}))));
+          const int y0 = std::max(0, int(std::floor(std::min({y[0], y[1], y[2]})))), y1 = std::min(h - 1, int(std::ceil(std::max({y[0], y[1], y[2]}))));
+          for (int py = y0; py <= y1; ++py)
+            for (int px = x0; px <= x1; ++px) {
+              const double a = ((x[1] - px) * (y[2] - py) - (x[2] - px) * (y[1] - py)) / size;
+              const double b = ((x[2] - px) * (y[0] - py) - (x[0] - px) * (y[2] - py)) / size;
+              if (a >= -1e-6 && b >= -1e-6 && a + b <= 1 + 1e-6) map[size_t(py) * w + px] = int8_t(f.area);
+            }
+        }
+    std::vector<uint32_t> edge;
+    for (uint32_t i = 0; i < map.size(); ++i)
+      if (map[i] >= 0) edge.push_back(i);
+    if (edge.empty()) return std::vector<int8_t>(map.size(), int8_t(kNeverPainted));
+    for (std::vector<uint32_t> next; !edge.empty(); edge.swap(next), next.clear())
+      for (uint32_t i : edge) {
+        const int px = int(i % uint32_t(w)), py = int(i / uint32_t(w));
+        auto fill = [&](bool inside, uint32_t j) {
+          if (inside && map[j] < 0) map[j] = map[i], next.push_back(j);
+        };
+        fill(px > 0, i - 1);
+        fill(px + 1 < w, i + 1);
+        fill(py > 0, i - uint32_t(w));
+        fill(py + 1 < h, i + uint32_t(w));
+      }
+    return map;
+  }
 };
 
 namespace {
@@ -349,6 +434,7 @@ std::vector<std::string> RobotSource::Check() {
       std::vector<std::array<double, 2>> uvs;
       std::string group;
       bool have_group = false;
+      int area = -1;
       int number = 0;
       for (const std::string& line : read_lines(obj)) {
         ++number;
@@ -371,6 +457,8 @@ std::vector<std::string> RobotSource::Check() {
             if (group == g || group.rfind(g + "_", 0) == 0 || group.rfind(g + ".", 0) == 0)
               if (g.size() > best.size()) best = g;
           if (!best.empty()) group = best;
+        } else if (t[0] == "usemtl") {
+          area = t.size() > 1 ? area_of(lower(t[1])) : -1;
         } else if (t[0] == "f") {
           const auto gi = groups.find(group);
           if (!have_group || gi == groups.end()) {
@@ -460,12 +548,14 @@ std::vector<std::string> RobotSource::Check() {
           if (corners.size() <= 4) {
             Face f;
             f.n = int(corners.size());
+            f.area = area;
             for (size_t k = 0; k < corners.size(); ++k) f.c[k] = corners[k];
             slot->second.push_back(f);
           } else {   // n-gon: fan of triangles
             for (size_t k = 1; k + 1 < corners.size(); ++k) {
               Face f;
               f.n = 3;
+              f.area = area;
               f.c[0] = corners[0];
               f.c[1] = corners[k];
               f.c[2] = corners[k + 1];
@@ -490,6 +580,7 @@ std::vector<std::string> RobotSource::Check() {
     if (!fs::is_regular_file(folder_ / (name + "_diffuse.png"))) local.push_back(name + "_diffuse.png is missing");
     if (local.size() > 20) local.resize(20);
     problems.insert(problems.end(), local.begin(), local.end());
+    part->SortAreas();
     parts_[def.slot] = std::move(part);
   }
   return problems;
@@ -531,6 +622,14 @@ struct VertexKeyHash {
 
 }  // namespace
 
+std::array<uint8_t, 4> RobotSource::PaintAreas(int slot) const {
+  std::array<uint8_t, 4> last{};
+  const auto it = parts_.find(slot);
+  if (it == parts_.end() || it->second->plain) last[0] = 0xFF;
+  else std::copy(std::begin(kAreaLast[it->second->areas]), std::end(kAreaLast[it->second->areas]), last.begin());
+  return last;
+}
+
 std::optional<Bytes> RobotSource::Build(int slot, char kind, uint32_t item, const Bytes& template_data) {
   auto it = parts_.find(slot);
   if (it == parts_.end()) return std::nullopt;
@@ -541,9 +640,14 @@ std::optional<Bytes> RobotSource::Build(int slot, char kind, uint32_t item, cons
   if (kind == 'M' && item == uint32_t(2000 + slot)) {
     const JModel model = parse_model(template_data);
     std::vector<MeshSpec> specs;
+    std::set<int> areas;
+    for (const auto& [bone, all_faces] : part.faces)
+      for (const Face& f : all_faces) areas.insert(f.area);
+    for (const int area : areas)   // the stock models have their meshes in this order too
     for (const auto& [bone, all_faces] : part.faces) {
       std::vector<const Face*> rigid, blended;
       for (const Face& f : all_faces) {
+        if (f.area != area) continue;
         bool any = false;
         for (int k = 0; k < f.n; ++k) any = any || f.c[k].blend >= 0;
         (any ? blended : rigid).push_back(&f);
@@ -592,6 +696,7 @@ std::optional<Bytes> RobotSource::Build(int slot, char kind, uint32_t item, cons
             specs.emplace_back();
             spec = &specs.back();
             spec->tmpl = source;
+            if (area >= 0) spec->group = int(kFirstArea[slot]) + area;
             spec->bones = mesh_bones;
             spec->weights = entries;
             index.clear();
@@ -674,7 +779,33 @@ std::optional<Bytes> RobotSource::Build(int slot, char kind, uint32_t item, cons
     if (!diffuse) throw BuildError(std::string(def.name) + "_diffuse.png is missing");
     std::vector<std::array<uint8_t, 3>> palette;
     Bytes index;
-    quantize(resize_nearest(*diffuse, w, h), palette, index);
+    if (part.plain) {
+      quantize(resize_nearest(*diffuse, w, h), palette, index);
+    } else {
+      const Image picture = resize_nearest(*diffuse, w, h);
+      const std::vector<int8_t> map = part.AreaMap(w, h);
+      palette.assign(256, {0, 0, 0});
+      index.assign(size_t(w) * h, 0);
+      for (int range = 0; range <= part.areas; ++range) {
+        const int area = range < part.areas ? range : kNeverPainted;
+        const int first = range == 0 ? 0 : kAreaLast[part.areas][range - 1] + 1;
+        const int last = area == kNeverPainted ? 255 : kAreaLast[part.areas][range];
+        std::vector<uint32_t> at;
+        for (uint32_t i = 0; i < map.size(); ++i)
+          if (map[i] == area) at.push_back(i);
+        if (at.empty()) continue;
+        Image some;
+        some.w = int(at.size());
+        some.h = 1;
+        some.rgb.resize(at.size() * 3);
+        for (size_t i = 0; i < at.size(); ++i) std::memcpy(&some.rgb[i * 3], &picture.rgb[size_t(at[i]) * 3], 3);
+        std::vector<std::array<uint8_t, 3>> colours;
+        Bytes which;
+        quantize(some, colours, which, size_t(last - first + 1));
+        std::copy(colours.begin(), colours.end(), palette.begin() + first);
+        for (size_t i = 0; i < at.size(); ++i) index[at[i]] = uint8_t(first + which[i]);
+      }
+    }
     Bytes table(1024, 0);
     for (size_t i = 0; i < palette.size(); ++i) {
       table[i * 4] = palette[i][2];

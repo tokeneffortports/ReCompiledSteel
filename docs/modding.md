@@ -141,6 +141,15 @@ fists 512 × 256. Other sizes are resampled. Use PNG, 8 bits per channel, not
 interlaced. Alpha is ignored. The colour texture is reduced to 256 colours,
 so flat colours survive best.
 
+**Designer areas.** The garage's Designer can repaint a part in up to four
+areas. Without anything special a part is one area. To split it, give its faces
+materials called `area_1`, `area_2`, `area_3` and `area_4` (the OBJ's `usemtl`
+lines; a suffix such as `.001` is fine). Faces with `area_none`, or with any
+other material in a part that uses these, are never repainted. Don't let two
+areas share the same place on the texture, and keep the texture light where
+players should see their colour well. The 256 colours are then shared out
+between the areas.
+
 ### robot.txt
 
 ```
@@ -286,6 +295,41 @@ own robot on its skeleton, front and side.
 | SCYPHON | 13.8 | 5.4 | 6.8 | 1.4 | 2.8 | [view](skeletons/SCYPHON.png) |
 | SHOGUN | 12.2 | 5.3 | 5.3 | 1.0 | 4.3 | [view](skeletons/SHOGUN.png) |
 | ZELEZO | 13.1 | 5.1 | 5.5 | 3.5 | 4.5 | [view](skeletons/ZELEZO.png) |
+
+### Generators, fluids and motherboards
+
+A folder with a `core.txt` instead of a `robot.txt` is a single inner part for
+the garage. It needs no model and works in any robot:
+
+```
+name = IRONHEART X
+type = generator                # generator, fluid or motherboard
+based_on = KING 10Z             # a stock part of that type
+description = Too much power    # the line shown under the list
+author = YOUR NAME              # optional
+version = 1.0                   # optional
+id = 640                        # optional, see Ids
+
+attack = 150
+energy_output = 1900
+weight = 99
+price = 12000
+```
+
+Any figure you leave out keeps the value of the `based_on` part:
+
+| Key | Range |
+| --- | --- |
+| `hp`, `power_charge`, `attack`, `defense`, `energy` | -9999 to 9999 |
+| `mobility`, `movement_speed`, `punch_speed`, `resilience`, `damage_recovery`, `power_recovery` | -9 to 9 |
+| `energy_output` | 0 to 9999 (generators) |
+| `generator_power`, `weight` | 0 to 999 |
+| `weight_capacity` | -999 to 999 |
+| `price` | 0 to 999999 |
+
+The part belongs to the player from the start. Complete mod robots with a
+`[feel]` section fight with their own fixed figures, so most of a core part's
+bonuses don't change them.
 
 ### Ids
 

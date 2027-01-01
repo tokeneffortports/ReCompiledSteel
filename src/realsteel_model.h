@@ -374,6 +374,7 @@ struct MeshSpec {
   const JMesh* tmpl = nullptr;
   std::vector<uint32_t> bones;
   uint32_t weights = 1;
+  int group = -1;                  // -1: the template's
   std::vector<std::array<double, 6>> vertices;
   std::vector<uint32_t> colours;   // 0xAARRGGBB per vertex; empty = white
   std::vector<std::vector<std::pair<uint32_t, double>>> vertex_weights;
@@ -448,7 +449,7 @@ inline Bytes write_model(const JModel& t, const std::vector<MeshSpec>& specs, co
     put_be32(&out[mo + 8], uint32_t(spec.bones.size()));
     for (int b = 0; b < 20; ++b) put_be32(&out[mo + 0x0C + b * 4], b < int(spec.bones.size()) ? spec.bones[b] : 0xFFFFFFFFu);
     put_be32(&out[mo + 0x5C], spec.weights);
-    put_be32(&out[mo + 0x74], tm.group);
+    put_be32(&out[mo + 0x74], spec.group < 0 ? tm.group : uint32_t(spec.group));
     // shader parameters: the template's block, pointers moved
     const uint32_t param_table = uint32_t(out.size());
     if (8 + size_t(tm.vertex_block) > td.size() || tm.vertex_block < tm.param_table) throw BuildError("damaged base model");

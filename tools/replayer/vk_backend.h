@@ -93,6 +93,7 @@ struct RenderOptions {
   bool hdr = false;
   float hdr_peak_nits = 600.0f;
   float hdr_paper_nits = 200.0f;
+  bool pin_2d = true;              // --vknopin turns it off: see PinQuadEdges
   bool no_msaa = false;            // --vknomsaa: render single-sampled even when the capture says 2x
   // --vkwindow: present each frame into a window (bilinear blit of the
   // 1280x720 output) instead of / in addition to the BMP. Win32 only.

@@ -27,6 +27,8 @@ struct Figures {
 };
 // |f| (whose rating is |rating|) brought to EqualRating(rating).
 Figures EqualFigures(const Figures& f, double rating, uint8_t* base);
+// |f| (whose rating is |rating|) as strong as a league asks for, over 100 percent.
+Figures StrongFigures(const Figures& f, double rating, int percent, uint8_t* base);
 
 // Once per pad read of player |user| (0 or 1): the option's button.
 void Pad(PPCContext& ctx, uint8_t* base, uint32_t user, uint16_t buttons);

@@ -95,6 +95,7 @@ animation, 30 a second, counted from 0.
 | `description` | The text below the list |
 | `base` | The game's move it takes everything from that you don't set. Default 2702 |
 | `damage` | A strong move of the game does 250 to 350 |
+| `part_damage` | What the part that is hit (head, body or an arm) loses, 0 to 500. The game's tech moves do about 30, the hardest 70. Without the line it is the base move's |
 | `energy` | What it costs, 200 to 900 in the game's |
 | `unblockable` | `yes`: a guard does not stop it, only getting out of the way does |
 | `knockdown` | `yes`: the last hit throws the other robot |
@@ -120,7 +121,7 @@ Only with an animation of its own:
 | `stack_speed` | How fast the move plays from the second on, in percent (100 to 180) |
 | `stack_risk` | `yes`: from the second on, a first hit that does not land takes the whole POWER CHARGE and leaves the robot itself stunned until its player has hammered the buttons (about 15 presses). Needs `first_must_land` |
 | `stack_stamina` | Percent (0 to 50) that each one after the first adds to `hit_stamina`, until the row is full |
-| `stack_damage` | Percent (0 to 100) of its `damage` that each one after the first does more, until the row is full |
+| `stack_damage` | Percent (0 to 100) of its `damage` and `part_damage` that each one after the first does more, until the row is full |
 | `stack_standing` | `yes`: a robot with little health left does not fall before the row is full, so that the next one can still hit it |
 | `stun` | `yes`: a hit with a pause of more than 12 frames after it leaves the other robot stunned until the next one |
 | `flash` | A frame, a strength (1 to 100), a length in frames and, if you like, a colour such as `C01020`: the picture blurs out from the fist, in that colour. Up to 16 lines |
@@ -135,7 +136,7 @@ Only with an animation of its own:
 Players can turn the bright frames of `impact` down with Settings > Graphics >
 Reduce flashes.
 
-`damage`, `reach`, `limb` and `length` can list one value per hit; the last one
+`damage`, `part_damage`, `reach`, `limb` and `length` can list one value per hit; the last one
 counts for the hits after it. Hits before the last only make the
 other robot flinch or stagger for a moment, so the next one still lands.
 

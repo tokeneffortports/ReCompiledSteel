@@ -27,6 +27,7 @@ constexpr const char* kAll = "*";   // the line that switches everything off (no
 struct Listed {
   ModEntry entry;
   std::vector<std::string> names;   // what Notices() may call it, lower case
+  bool core = false;                // core.txt: its whole name counts, a robot's first 14 letters
 };
 
 std::mutex g_mutex;
@@ -75,7 +76,7 @@ std::string Plain(const std::string& s, size_t most) {
 
 bool HasModFile(const fs::path& folder) {
   std::error_code ec;
-  for (const char* f : {"robot.txt", "arena.txt", "move.txt", "league.txt"})
+  for (const char* f : {"robot.txt", "core.txt", "arena.txt", "move.txt", "league.txt"})
     if (fs::is_regular_file(folder / f, ec)) return true;
   return false;
 }
@@ -86,14 +87,14 @@ Listed Read(const fs::path& folder) {
   m.entry.folder = Utf8(folder.filename());
   std::map<std::string, std::string> keys;
   // robot.txt first, as the loaders do
-  for (const auto& [file, kind] : {std::pair{"robot.txt", "Robot"}, std::pair{"arena.txt", "Arena"}, std::pair{"move.txt", "Move"}, std::pair{"league.txt", "League"}}) {
+  for (const auto& [file, kind] : {std::pair{"robot.txt", "Robot"}, std::pair{"arena.txt", "Arena"}, std::pair{"move.txt", "Move"}, std::pair{"league.txt", "League"}, std::pair{"core.txt", "Parts"}}) {
     if (!fs::is_regular_file(folder / file, ec)) continue;
     keys = TopKeys(folder / file);
     m.entry.kind = kind;
     break;
   }
   if (m.entry.kind.empty()) {
-    m.entry.problem = "This folder has no robot.txt, arena.txt, move.txt or league.txt.";
+    m.entry.problem = "This folder has no robot.txt, core.txt, arena.txt, move.txt or league.txt.";
     for (auto& e : fs::directory_iterator(folder, ec))
       if (e.is_directory(ec) && HasModFile(e.path()))
         m.entry.problem = "The mod is one folder too deep: move the folder inside it (" + Utf8(e.path().filename()) + ") into mods.";
@@ -105,6 +106,8 @@ Listed Read(const fs::path& folder) {
     const std::string fighter = Lower(keys["fighter"]);
     if (fighter.empty() || fighter == "no" || fighter == "0") m.entry.kind = "Parts";
   }
+  const bool core = m.entry.kind == "Parts" && !m.entry.parts;   // core.txt: one generator, fluid or motherboard
+  m.entry.parts = m.entry.parts || core;
   // a second copy of a robot goes by its registry name (its league version)
   m.entry.name = Plain(keys.count("registry") && !keys["registry"].empty() ? keys["registry"] : keys["name"], 40);
   if (m.entry.name.empty()) m.entry.name = Plain(m.entry.folder, 40);
@@ -113,6 +116,11 @@ Listed Read(const fs::path& folder) {
   const std::string author = Plain(keys["author"], 40), version = Plain(keys["version"], 16);
   if (!author.empty()) m.entry.about = "by " + author;
   if (!version.empty()) m.entry.about += (author.empty() ? "version " : ", version ") + version;
+  if (core) {
+    const std::string type = Lower(keys["type"]);
+    m.entry.about = (type == "oil" ? std::string("fluid") : Plain(type, 16)) + (m.entry.about.empty() ? "" : " ") + m.entry.about;
+  }
+  m.core = core;
   for (const std::string& n : {m.entry.folder, Utf8(folder), m.entry.name, m.entry.name.substr(0, 14), keys["name"], keys["name"].substr(0, 14)})
     if (!n.empty()) m.names.push_back(Lower(n));
   return m;
@@ -180,15 +188,15 @@ void TakeOut(const std::vector<fs::path>& places) {
     if (!(line = Trim(line)).empty()) wanted.push_back(Lower(line));
   in.close();
   if (wanted.empty()) return;
-  auto name_out = [](std::string name) {
-    name = name.substr(0, 14);
+  auto name_out = [](std::string name, bool whole) {
+    name = name.substr(0, whole ? 26 : 14);
     for (char& c : name)
       if (c >= 'a' && c <= 'z') c = char(c - 32);
     g_removed.push_back(Trim(name));
   };
   for (const std::string& folder : wanted) {
     if (folder[0] == kGone[0]) {
-      name_out(folder.substr(1));
+      name_out(folder.substr(1), true);
       continue;
     }
     for (const fs::path& place : places) {
@@ -198,7 +206,8 @@ void TakeOut(const std::vector<fs::path>& places) {
         for (auto& e : fs::directory_iterator(place, ec))
           if (e.is_directory(ec) && Lower(Utf8(e.path().filename())) == folder) found.push_back(e.path());
       for (const fs::path& from : found) {
-        const std::string name = Read(from).entry.name;
+        const Listed mod = Read(from);
+        const std::string& name = mod.entry.name;
         fs::path to = g_user / "mods_removed" / from.filename();
         fs::create_directories(to.parent_path(), ec);
         for (int n = 2; fs::exists(to, ec) && n < 1000; ++n)
@@ -217,7 +226,7 @@ void TakeOut(const std::vector<fs::path>& places) {
           REXLOG_INFO("[mods] {} removed (kept in {})", name, Utf8(to));
           g_off.erase(folder);
         }
-        name_out(name);
+        name_out(name, mod.core);
       }
     }
     g_moved.erase(folder);

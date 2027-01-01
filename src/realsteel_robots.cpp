@@ -796,10 +796,10 @@ void LabTotals(PPCContext& ctx, uint8_t* base) {
     }
   };
   std::map<int, double> values(feel.begin(), feel.end());
-  if (strength != 100)
+  if (strength < 100)
     for (int stat : {0, 1, 2, 3}) values[stat] = (values.count(stat) ? values[stat] : game[stat]) * strength / 100;
   if (!values.empty()) apply(values);
-  if (equalise) {
+  if (equalise || strength > 100) {
     auto rating = [&] {
       PPCContext c = saved;
       c.r3.u64 = out;
@@ -809,8 +809,9 @@ void LabTotals(PPCContext& ctx, uint8_t* base) {
     std::map<int, double> v;
     for (const LabFeel& f : LabFeels()) v[f.stat] = Word(base, totals, f);
     const double old = rating();
-    const realsteel::versus::Figures e = realsteel::versus::EqualFigures(
-        {v[0], v[1], v[2], v[3], int(v[9]), int(v[8]), int(v[7]), int(v[4]), int(v[5]), int(v[6])}, old, base);
+    const realsteel::versus::Figures had{v[0], v[1], v[2], v[3], int(v[9]), int(v[8]), int(v[7]), int(v[4]), int(v[5]), int(v[6])};
+    const realsteel::versus::Figures e = equalise ? realsteel::versus::EqualFigures(had, old, base)
+                                                  : realsteel::versus::StrongFigures(had, old, strength, base);
     apply({{0, e.hp}, {1, e.power}, {2, e.attack}, {3, e.defense}, {9, e.mobility}, {8, e.movement}, {7, e.punch},
            {4, e.resilience}, {5, e.damage_recovery}, {6, e.power_recovery}});
     if (REXCVAR_GET(realsteel_dump_robots))

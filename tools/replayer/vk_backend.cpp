@@ -265,6 +265,52 @@ void Layout2D(const float box[4], float w, float h, float rel, bool backdrops,
   }
 }
 
+// Internal resolutions above the title's own 1280x720 (issue 33). The title
+// builds its boxes, buttons and text from small pictures side by side, one
+// pixel of the screen per pixel of the picture, so the console never read a
+// picture closer than half a pixel to its edge. At a higher resolution the
+// outer samples fall nearer the edge, blend with what lies beyond it (the
+// empty border of the picture, the next letter of a font) and show as thin
+// lines where the pieces meet. PinQuadEdges splits a quad (4 vertices of
+// x, y, z, u, v; host order) into 3 x 3 so that its outer half pixel repeats
+// what the console's outermost samples read. Writes 16 vertices and the 54
+// indices of its 9 parts.
+void PinQuadEdges(const float* in, float* out, uint16_t* indices) {
+  constexpr int kFloats = 5;
+  const float* a = in;
+  const float* b = in + kFloats;
+  const float* c = in + 2 * kFloats;
+  const float* d = in + 3 * kFloats;
+  const auto inset = [](const float* p, const float* q) {
+    const float length = std::hypot(q[0] - p[0], q[1] - p[1]);
+    return length > 1.0f ? 0.5f / length : 0.5f;
+  };
+  const float ix = inset(a, b), iy = inset(a, d);
+  const float tx[4] = {0.0f, ix, 1.0f - ix, 1.0f};
+  const float ty[4] = {0.0f, iy, 1.0f - iy, 1.0f};
+  const auto mix = [&](int k, float x, float y) {
+    const float top = x == 1.0f ? b[k] : a[k] + (b[k] - a[k]) * x;
+    const float bottom = x == 1.0f ? c[k] : d[k] + (c[k] - d[k]) * x;
+    return y == 1.0f ? bottom : top + (bottom - top) * y;
+  };
+  for (int j = 0; j < 4; ++j) {
+    for (int i = 0; i < 4; ++i, out += kFloats) {
+      for (int k = 0; k < 3; ++k) out[k] = mix(k, tx[i], ty[j]);
+      const float px = std::clamp(tx[i], ix, 1.0f - ix), py = std::clamp(ty[j], iy, 1.0f - iy);
+      for (int k = 3; k < 5; ++k) out[k] = mix(k, px, py);
+    }
+  }
+  for (int j = 0; j < 3; ++j) {
+    for (int i = 0; i < 3; ++i) {
+      const uint16_t v = uint16_t(j * 4 + i);
+      const uint16_t quad[6] = {v, uint16_t(v + 1), uint16_t(v + 5),
+                                v, uint16_t(v + 5), uint16_t(v + 4)};
+      std::memcpy(indices, quad, sizeof(quad));
+      indices += 6;
+    }
+  }
+}
+
 class Backend {
  public:
   bool Run(const FrameData& frame, const RenderOptions& options);
@@ -3970,6 +4016,44 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
         }
         Layout2D(box, float(draw_vp_w), float(draw_vp_h), rel, !frame_is_scene_,
                  screen_copy, bottom_bar_top_, vps);
+      }
+    }
+    // 2D pieces above 1280x720: see PinQuadEdges. Copies of the screen are
+    // full-size pictures already and keep their own edges.
+    if (options_.pin_2d && !indexed && (out_w_ > kWidth || out_h_ > kHeight) &&
+        d.primitive_type == 13 && d.count == 4 && stride == 20 && vertex_bytes >= 80 &&
+        !vs->passthrough_position && vs->fetches.size() == 2) {
+      bool plain = true;  // x, y, z and u, v as floats, in that order
+      for (const ShaderVertexFetch& f : vs->fetches) {
+        plain &= (f.usage == 0 && f.offset == 0 && f.format == 57) ||
+                 (f.usage == 5 && f.offset == 3 && f.format == 37);
+      }
+      for (uint32_t s = 0; s < rs::capture::kTextureSlots; ++s) {
+        const uint32_t id = d.textures[s];
+        plain &= id == 0 || (id != frame.front_buffer_phys &&
+                             frame_sized_textures_.count(id) == 0 &&
+                             frame_resolve_targets.count(id) == 0);
+      }
+      float box[4];
+      if (plain && Pixel2DBox(*vs, vertex_src, vertex_bytes, stride, 4,
+                              reinterpret_cast<const float*>(cbuf_ptr_ + vs_at),
+                              draw_vp_w, draw_vp_h, box)) {
+        const VkDeviceSize pinned_vb = Alloc(16 * 20, 16);
+        const VkDeviceSize pinned_ib = Alloc(54 * 2, 16);
+        if (pinned_vb != VkDeviceSize(-1) && pinned_ib != VkDeviceSize(-1)) {
+          float quad[20], grid[80];
+          uint16_t grid_indices[54];
+          for (int k = 0; k < 20; ++k) {
+            const uint32_t u = LoadBE32(vertex_src + k * 4);
+            std::memcpy(&quad[k], &u, 4);
+          }
+          PinQuadEdges(quad, grid, grid_indices);
+          std::memcpy(arena_ptr_ + pinned_vb, grid, sizeof(grid));
+          std::memcpy(arena_ptr_ + pinned_ib, grid_indices, sizeof(grid_indices));
+          vb_at = pinned_vb;
+          ib_at = pinned_ib;
+          index_count = 54;
+        }
       }
     }
     if (draw_list_once_) {
